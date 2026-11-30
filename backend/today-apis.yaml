@@ -1946,6 +1946,85 @@ paths:
         '400': { description: Invalid request. }
         '401': { description: Authentication required. }
         '404': { description: Accessible group member not found. }
+  '/groups/{groupId}/invite-candidates':
+    get:
+      tags: [Itinerary Groups]
+      summary: List my connections with group-specific invitation status
+      operationId: listGroupInviteCandidates
+      description: >
+        Active group admins only; supports standalone and itinerary-linked groups.
+        Lists the caller's active accepted connections, excluding blocked users in either
+        direction and deleted profiles. A pending unexpired invitation sent by any admin
+        gives INVITATION_SENT; active membership takes precedence as ALREADY_MEMBER.
+        Otherwise INVITE permits a new invitation. Expired or resolved invitations do not
+        disable reinviting. This read-only endpoint does not create or expire invitations.
+        Missing, inaccessible or inactive groups and deleted linked itineraries return 404.
+        Membership is still created only by accepting the existing invitation API.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: cursor
+          in: query
+          description: Opaque nextCursor from the previous page.
+          schema: { type: string, maxLength: 1000 }
+      responses:
+        '200':
+          description: Connections newest first by connected time and connection ID.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessBase'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          groupId: { type: string, format: uuid }
+                          candidates:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                userId: { type: string, format: uuid }
+                                username: { type: string, nullable: true }
+                                displayName: { type: string, nullable: true }
+                                isVerified: { type: boolean }
+                                profilePhoto:
+                                  type: object
+                                  nullable: true
+                                  properties:
+                                    assetId: { type: string, format: uuid }
+                                    url: { type: string, nullable: true }
+                                    mimeType: { type: string }
+                                inviteStatus:
+                                  type: string
+                                  enum: [INVITE, INVITATION_SENT, ALREADY_MEMBER]
+                                canInvite: { type: boolean }
+                                invitation:
+                                  type: object
+                                  nullable: true
+                                  description: Only a current pending invitation for a nonmember.
+                                  properties:
+                                    id: { type: string, format: uuid }
+                                    status: { type: string, enum: [PENDING] }
+                                    invitedBy: { type: string, format: uuid }
+                                    expiresAt: { type: string, format: date-time }
+                          pagination:
+                            type: object
+                            properties:
+                              hasMore: { type: boolean }
+                              nextCursor: { type: string, nullable: true }
+        '400': { description: Invalid group ID, query or cursor }
+        '401': { description: Authentication required }
+        '404': { description: Admin-managed active group not found }
+
   '/groups/{groupId}/invitations':
     post:
       tags: [Itinerary Groups]

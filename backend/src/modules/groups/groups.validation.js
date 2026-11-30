@@ -11,6 +11,13 @@ export const getGroupSchema = z.object({
   query: z.object({}).strict(),
 });
 
+export const listGroupInviteCandidatesSchema = getGroupSchema.extend({
+  query: z.object({
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+    cursor: z.string().trim().min(1).max(1000).optional(),
+  }).strict(),
+});
+
 export const updateGroupSchema = getGroupSchema.extend({
   body: z.object({
     name: z.string().trim().min(1).max(150).optional(),

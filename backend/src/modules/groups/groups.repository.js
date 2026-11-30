@@ -3,6 +3,47 @@ import MediaRepository from "../media/media.repository.js";
 import { publishGroupNotice } from "./group-chat-notices.service.js";
 
 class GroupsRepository {
+  async listInviteCandidates({ groupId, userId, limit, cursor }) {
+    // Authorization and candidate visibility use the same database snapshot.
+    const { rows } = await Database.query(`
+      SELECT g.id AS authorized_group_id, candidate.*
+      FROM groups.groups g
+      JOIN groups.group_members admin ON admin.group_id=g.id AND admin.user_id=$2::uuid
+        AND admin.status='ACTIVE' AND admin.role='ADMIN'
+      LEFT JOIN LATERAL (
+        SELECT c.id AS connection_id, c.connected_at::text AS cursor_connected_at,
+          u.id AS user_id, p.username, p.display_name, p.is_verified,
+          a.id AS photo_id, a.storage_key AS photo_storage_key,
+          a.storage_provider AS photo_storage_provider, a.is_public AS photo_is_public,
+          a.mime_type AS photo_mime_type,
+          EXISTS (SELECT 1 FROM groups.group_members m
+            WHERE m.group_id=g.id AND m.user_id=u.id AND m.status='ACTIVE') AS is_member,
+          pending.id AS invitation_id, pending.invited_by, pending.expires_at
+        FROM users.connections c
+        JOIN auth.users u ON u.id=CASE WHEN c.user_low_id=$2::uuid THEN c.user_high_id ELSE c.user_low_id END
+          AND u.status='ACTIVE'
+        JOIN users.profiles p ON p.user_id=u.id AND p.deleted_at IS NULL
+        LEFT JOIN media.assets a ON a.id=p.profile_photo_asset_id AND a.deleted_at IS NULL
+        LEFT JOIN LATERAL (
+          SELECT i.id,i.invited_by,i.expires_at FROM groups.group_invitations i
+          WHERE i.group_id=g.id AND i.invited_user_id=u.id AND i.status='PENDING'
+            AND i.expires_at>CURRENT_TIMESTAMP
+          ORDER BY i.created_at DESC,i.id DESC LIMIT 1
+        ) pending ON TRUE
+        WHERE (c.user_low_id=$2::uuid OR c.user_high_id=$2::uuid) AND u.id<>$2::uuid
+          AND NOT EXISTS (SELECT 1 FROM users.blocked_users b
+            WHERE (b.user_id=$2::uuid AND b.blocked_user_id=u.id)
+               OR (b.user_id=u.id AND b.blocked_user_id=$2::uuid))
+          AND ($3::timestamp IS NULL OR (c.connected_at,c.id)<($3::timestamp,$4::uuid))
+        ORDER BY c.connected_at DESC,c.id DESC LIMIT $5
+      ) candidate ON TRUE
+      WHERE g.id=$1::uuid AND g.status='ACTIVE' AND g.deleted_at IS NULL
+        AND (g.itinerary_id IS NULL OR EXISTS (
+          SELECT 1 FROM itinerary.itineraries i WHERE i.id=g.itinerary_id AND i.deleted_at IS NULL))
+      ORDER BY candidate.cursor_connected_at::timestamp DESC,candidate.connection_id DESC
+    `, [groupId, userId, cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1]);
+    return rows.length ? { rows: rows.filter(row => row.connection_id) } : null;
+  }
   async updateGroup({ groupId, userId, input, storedImage }) {
     return Database.transaction(async client => {
       const group = await this.lockGroup({ client, groupId });
