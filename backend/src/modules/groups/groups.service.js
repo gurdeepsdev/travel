@@ -8,6 +8,26 @@ import Repository from "./groups.repository.js";
 import { decodeCursor, encodeCursor } from "../../shared/utils/cursor.js";
 
 class GroupsService {
+  async listInviteCandidates({ groupId, userId, limit = 20, cursor }) {
+    const result = await Repository.listInviteCandidates({ groupId, userId, limit, cursor: decodeCursor(cursor) });
+    if (!result) throw new AppError({ code: ErrorCodes.GROUP.NOT_FOUND,
+      message: 'Admin-managed active group not found.', statusCode: HttpStatus.NOT_FOUND });
+    const items = result.rows.slice(0, limit);
+    const hasMore = result.rows.length > limit;
+    const last = items.at(-1);
+    return { groupId, candidates: items.map(row => ({
+      userId: row.user_id, username: row.username, displayName: row.display_name,
+      isVerified: row.is_verified,
+      profilePhoto: row.photo_id ? { assetId: row.photo_id, mimeType: row.photo_mime_type,
+        url: buildAssetUrl({ assetId: row.photo_id, storageKey: row.photo_storage_key,
+          storageProvider: row.photo_storage_provider, isPublic: row.photo_is_public }) } : null,
+      inviteStatus: row.is_member ? 'ALREADY_MEMBER' : row.invitation_id ? 'INVITATION_SENT' : 'INVITE',
+      canInvite: !row.is_member && !row.invitation_id,
+      invitation: !row.is_member && row.invitation_id ? { id: row.invitation_id, status: 'PENDING',
+        invitedBy: row.invited_by, expiresAt: row.expires_at } : null,
+    })), pagination: { hasMore, nextCursor: hasMore
+      ? encodeCursor({ createdAt: last.cursor_connected_at, id: last.connection_id }) : null } };
+  }
   async updateGroup({ groupId, userId, input, groupImageFile }) {
     if (!groupImageFile && !Object.keys(input).length) throw new AppError({
       code: 'COMMON.VALIDATION_FAILED', message: 'Provide a name, description, or group image.', statusCode: 400 });

@@ -12,6 +12,7 @@ import {
   createStandaloneGroupInvitationSchema,
   getItineraryGroupSchema,
   getGroupSchema,
+  listGroupInviteCandidatesSchema,
   updateGroupSchema,
   listMyGroupsSchema,
   createStandaloneGroupSchema,
@@ -26,6 +27,9 @@ import {
 } from "./groups.validation.js";
 
 const router = Router();
+
+router.get('/groups/:groupId/invite-candidates', AuthMiddleware.authenticate,
+  validate(listGroupInviteCandidatesSchema), Controller.listInviteCandidates);
 
 router.patch('/groups/:groupId', AuthMiddleware.authenticate, groupImageUploadMiddleware,
   validate(updateGroupSchema), Controller.updateGroup);

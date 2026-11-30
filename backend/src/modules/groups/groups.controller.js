@@ -2,6 +2,13 @@ import Response from "../../core/response/index.js";
 import Service from "./groups.service.js";
 
 class GroupsController {
+  async listInviteCandidates(req, res, next) {
+    try {
+      const result = await Service.listInviteCandidates({ groupId: req.validated.params.groupId,
+        userId: req.user.id, ...req.validated.query });
+      return Response.success(res, result, 'Group invite candidates fetched successfully.');
+    } catch (error) { return next(error); }
+  }
   async updateGroup(req, res, next) {
     try {
       const result = await Service.updateGroup({ groupId: req.validated.params.groupId,
