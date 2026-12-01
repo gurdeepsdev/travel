@@ -1,5 +1,6 @@
 import Database
   from "../../../database/database-manager.js";
+import Notifications from "../../notifications/notification.repository.js";
 
 class ConnectionsRepository {
   async findConnectionsTarget({
@@ -386,16 +387,22 @@ class ConnectionsRepository {
         ON TRUE
     `;
 
-    const { rows } =
-      await Database.query(
-        sql,
-        [
-          senderUserId,
-          receiverUserId,
-        ],
-      );
-
-    return rows[0] ?? null;
+    return Database.transaction(async client => {
+      const { rows } = await client.query(sql, [senderUserId, receiverUserId]);
+      const row = rows[0] ?? null;
+      if (row?.request_created) {
+        await Notifications.createInTransaction(client, {
+          userId: row.receiver_user_id,
+          actorId: row.sender_user_id,
+          eventKey: `connection-request:${row.id}:received`,
+          type: 'CONNECTION_REQUEST_RECEIVED',
+          title: 'New connection request',
+          body: 'You received a connection request.',
+          target: { type: 'USER', id: row.sender_user_id },
+        });
+      }
+      return row;
+    });
   }
 
 
@@ -2136,17 +2143,22 @@ request.sender_user_id
           IS NOT NULL
     `;
 
-    const { rows } =
-      await Database.query(
-        sql,
-        [
-          requestId,
-          receiverUserId,
-          action,
-        ],
-      );
-
-    return rows[0] ?? null;
+    return Database.transaction(async client => {
+      const { rows } = await client.query(sql, [requestId, receiverUserId, action]);
+      const row = rows[0] ?? null;
+      if (row?.action_applied && row.status === 'ACCEPTED' && action === 'ACCEPT') {
+        await Notifications.createInTransaction(client, {
+          userId: row.sender_user_id,
+          actorId: row.receiver_user_id,
+          eventKey: `connection-request:${row.id}:accepted`,
+          type: 'CONNECTION_REQUEST_ACCEPTED',
+          title: 'Connection request accepted',
+          body: 'Your connection request was accepted.',
+          target: { type: 'USER', id: row.receiver_user_id },
+        });
+      }
+      return row;
+    });
   }
 
 
