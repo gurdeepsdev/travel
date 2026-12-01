@@ -23,6 +23,7 @@ jest.unstable_mockModule('../../../src/middleware/auth.middleware.js',()=>({defa
   req.user={id:user};req.session={id:session};next();
 }}}));
 const {default:repository}=await import('../../../src/modules/notifications/notification.repository.js');
+const {default:connections}=await import('../../../src/modules/users/repositories/connections.repository.js');
 const {default:router}=await import('../../../src/modules/notifications/notification.routes.js');
 const {processNotificationOutbox}=await import('../../../src/realtime/notification-outbox.worker.js');
 const {processNotificationPush}=await import('../../../src/realtime/notification-push.worker.js');
@@ -45,6 +46,13 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
     const chatMigration=readFileSync(new URL('../../../src/database/migrations/077_chat_inbox_notifications.sql',import.meta.url),'utf8');
     await pool.query(chatMigration.slice(chatMigration.indexOf('CREATE TABLE chat.push_devices ('),chatMigration.indexOf('CREATE TABLE chat.push_outbox (')));
     await pool.query(readFileSync(new URL('../../../src/database/migrations/093_notification_foundation.sql',import.meta.url),'utf8'));
+    await pool.query(`CREATE SCHEMA media;
+      CREATE TABLE media.assets(id uuid PRIMARY KEY, storage_provider text, bucket text, storage_key text, mime_type text, is_public boolean, deleted_at timestamp);
+      CREATE TABLE users.profiles(user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+        username text, display_name text, is_verified boolean DEFAULT false, is_private boolean DEFAULT false,
+        profile_photo_asset_id uuid, deleted_at timestamp);
+      CREATE FUNCTION public.set_updated_at() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at=CURRENT_TIMESTAMP; RETURN NEW; END $$;`);
+    await pool.query(readFileSync(new URL('../../../src/database/migrations/051_create_user_connections.sql',import.meta.url),'utf8'));
     const seededUser=randomUUID(),seededSession=randomUUID(),seededDevice=randomUUID();
     await pool.query("INSERT INTO auth.users VALUES($1,'ACTIVE')",[seededUser]);
     await pool.query("INSERT INTO auth.sessions VALUES($1,$2,CURRENT_TIMESTAMP+INTERVAL '1 day')",[seededSession,seededUser]);
@@ -61,10 +69,83 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
     await pool.query('TRUNCATE auth.users CASCADE');
     [user,other,actor]=[randomUUID(),randomUUID(),randomUUID()];
     for(const id of [user,other,actor])await pool.query("INSERT INTO auth.users VALUES($1,'ACTIVE')",[id]);
+    for(const id of [user,other,actor])await pool.query('INSERT INTO users.profiles(user_id,username) VALUES($1::uuid,$2)',[id,id]);
     session=randomUUID();await pool.query("INSERT INTO auth.sessions VALUES($1,$2,CURRENT_TIMESTAMP+INTERVAL '1 day')",[session,user]);
   });
   afterEach(()=>{delete process.env.NOTIFICATION_PUSH_ENABLED;delete process.env.NOTIFICATION_FCM_PROJECT_ID;delete process.env.NOTIFICATION_FCM_CREDENTIALS_FILE;delete process.env.NOTIFICATION_RELAY_URL;delete process.env.NOTIFICATION_RELAY_SECRET;});
   test('migration 094 preserves pre-existing users, sessions, registrations and foundation tables',()=>{expect(migrationPreserved).toBe(true);});
+  const sendConnection=()=>connections.sendRequest({senderUserId:actor,receiverUserId:user});
+  const respondConnection=(requestId,action='ACCEPT',receiverUserId=user)=>connections.respondToRequest({requestId,action,receiverUserId});
+  test('connection send and accept notify the correct recipient once with actor profile targets',async()=>{
+    const sent=await sendConnection();
+    expect(sent.request_created).toBe(true);
+    expect((await sendConnection()).request_created).toBe(false);
+    expect((await respondConnection(sent.id)).action_applied).toBe(true);
+    expect((await respondConnection(sent.id)).action_applied).toBe(false);
+    const rows=(await pool.query('SELECT * FROM notification.notifications ORDER BY created_at,id')).rows;
+    expect(rows).toHaveLength(2);
+    expect(rows.find(r=>r.type==='CONNECTION_REQUEST_RECEIVED')).toMatchObject({user_id:user,actor_id:actor,category:'CONNECTIONS',target:{type:'USER',id:actor},event_key:`connection-request:${sent.id}:received`});
+    expect(rows.find(r=>r.type==='CONNECTION_REQUEST_ACCEPTED')).toMatchObject({user_id:actor,actor_id:user,target:{type:'USER',id:user},event_key:`connection-request:${sent.id}:accepted`});
+    expect((await pool.query('SELECT * FROM notification.event_outbox')).rows).toHaveLength(2);
+    expect((await pool.query('SELECT * FROM users.connections')).rows).toHaveLength(1);
+  });
+  test('rejection, unauthorized response, blocked and unavailable targets produce no extra notifications',async()=>{
+    const sent=await sendConnection();
+    expect(await respondConnection(sent.id,'ACCEPT',other)).toBeNull();
+    await respondConnection(sent.id,'REJECT');
+    await respondConnection(sent.id,'REJECT');
+    expect(await respondConnection(sent.id)).toBeNull();
+    await pool.query('INSERT INTO users.blocked_users VALUES($1,$2)',[user,actor]);
+    expect((await sendConnection()).request_created).toBeNull();
+    await pool.query('DELETE FROM users.blocked_users');
+    await pool.query("UPDATE auth.users SET status='INACTIVE' WHERE id=$1",[user]);
+    expect((await sendConnection()).request_created).toBeNull();
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(1);
+    expect((await pool.query('SELECT * FROM users.connections')).rows).toHaveLength(0);
+  });
+  test('notification failure rolls back both request creation and acceptance',async()=>{
+    failJournal=true;
+    await expect(sendConnection()).rejects.toThrow('journal unavailable');
+    expect((await pool.query('SELECT * FROM users.connection_requests')).rows).toHaveLength(0);
+    failJournal=false;
+    const sent=await sendConnection();
+    failJournal=true;
+    await expect(respondConnection(sent.id)).rejects.toThrow('journal unavailable');
+    expect((await pool.query('SELECT status FROM users.connection_requests')).rows).toEqual([{status:'PENDING'}]);
+    expect((await pool.query('SELECT * FROM users.connections')).rows).toHaveLength(0);
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(1);
+  });
+  test('connection preferences suppress inbox and push without suppressing the request',async()=>{
+    process.env.NOTIFICATION_PUSH_ENABLED='true';
+    await repository.updatePreferences(user,[{category:'CONNECTIONS',inApp:false,push:false}]);
+    expect((await sendConnection()).request_created).toBe(true);
+    expect((await repository.list(user,{limit:20})).notifications).toHaveLength(0);
+    expect((await pool.query('SELECT in_app,push FROM notification.notifications')).rows).toEqual([{in_app:false,push:false}]);
+    expect((await pool.query('SELECT * FROM notification.event_outbox')).rows).toHaveLength(0);
+    expect((await pool.query('SELECT * FROM notification.push_outbox')).rows).toHaveLength(0);
+  });
+  test('connection push is queued only when enabled and a valid device exists',async()=>{
+    process.env.NOTIFICATION_PUSH_ENABLED='true';
+    await pool.query("INSERT INTO chat.push_devices(id,user_id,session_id,platform,token,token_hash) VALUES($1,$2,$3,'android','connection-test-token','connection-test-hash')",[randomUUID(),user,session]);
+    await sendConnection();
+    expect((await pool.query('SELECT * FROM notification.push_outbox')).rows).toHaveLength(1);
+  });
+  test('disabled push still records connection inbox events despite a registered device',async()=>{
+    process.env.NOTIFICATION_PUSH_ENABLED='false';
+    await pool.query("INSERT INTO chat.push_devices(id,user_id,session_id,platform,token,token_hash) VALUES($1,$2,$3,'android','connection-test-token','connection-test-hash')",[randomUUID(),user,session]);
+    await sendConnection();
+    expect((await repository.list(user,{limit:20})).notifications).toHaveLength(1);
+    expect((await pool.query('SELECT * FROM notification.push_outbox')).rows).toHaveLength(0);
+  });
+  test('cancellation does not notify; a genuinely new request gets its own notification',async()=>{
+    const sent=await sendConnection();
+    await connections.cancelRequest({requestId:sent.id,senderUserId:actor});
+    await connections.cancelRequest({requestId:sent.id,senderUserId:actor});
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(1);
+    const resent=await sendConnection();
+    expect(resent.id).not.toBe(sent.id);
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(2);
+  });
   test('server producer creates exactly one owned notification and outbox event',async()=>{
     const result=await create();expect(result.created).toBe(true);
     const res=await api('get');expect(res.status).toBe(200);
