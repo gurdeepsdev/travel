@@ -1,0 +1,4 @@
+BEGIN;
+ALTER TABLE chat.event_outbox
+  ADD COLUMN IF NOT EXISTS target_user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE;
+COMMIT;

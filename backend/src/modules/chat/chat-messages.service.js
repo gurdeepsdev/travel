@@ -258,6 +258,20 @@ export class ChatMessagesService {
       };
     });
   }
+  async clear(userId, conversationId) {
+    return Database.transaction(async (client) => {
+      await client.query("SELECT id FROM chat.conversations WHERE id=$1::uuid FOR UPDATE", [conversationId]);
+      const conversation = await authorize(client, conversationId, userId);
+      if (!["direct", "group"].includes(conversation.conversation_type))
+        fail("CLEAR_NOT_ALLOWED", "Only direct and group chats can be cleared.", 403);
+      const { rowCount } = await client.query(`INSERT INTO chat.hidden_messages(message_id,user_id)
+        SELECT id,$2::uuid FROM chat.chat_messages WHERE conversation_id=$1::uuid
+        ON CONFLICT DO NOTHING`, [conversationId, userId]);
+      if (rowCount) await client.query(`INSERT INTO chat.event_outbox(conversation_id,event_type,target_user_id)
+        VALUES($1,'conversation.cleared',$2)`, [conversationId, userId]);
+      return { conversationId, cleared: true };
+    });
+  }
   async mutate(userId, conversationId, messageId, action, input) {
     return Database.transaction(async (client) => {
       await client.query(

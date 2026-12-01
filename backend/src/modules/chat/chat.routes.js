@@ -50,6 +50,11 @@ const handle = (action, message) => async (req, res, next) => {
     return next(error);
   }
 };
+router.post(
+  "/conversations/:conversationId/clear",
+  validate(getConversationSchema),
+  handle(req => Messages.clear(req.user.id, req.validated.params.conversationId), "Chat cleared successfully."),
+);
 router.get(
   "/events",
   validate(replaySchema),
