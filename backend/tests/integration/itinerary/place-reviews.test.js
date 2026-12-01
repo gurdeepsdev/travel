@@ -4,9 +4,11 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { userInfo } from "node:os";
 import { randomUUID } from "node:crypto";
+import express from 'express';
+import httpRequest from 'supertest';
 
 const enabled = process.env.RUN_PLACE_REVIEW_DB_TESTS === "1";
-let directory, pool, owner, member, itineraryId;
+let directory, pool, owner, member, otherMember, itineraryId;
 const database = {
   query: (...args) => pool.query(...args),
   transaction: async (callback) => {
@@ -29,6 +31,13 @@ jest.unstable_mockModule("../../../src/database/database-manager.js", () => ({
 }));
 const { default: repository } =
   await import("../../../src/modules/itinerary/itinerary-change-requests.repository.js");
+const { default: controller } = await import('../../../src/modules/itinerary/itinerary-change-requests.controller.js');
+const app=express();app.use(express.json());
+app.post('/change-requests',(req,res,next)=>{
+  req.user={id:member};req.validated={params:{itineraryId},body:req.body};
+  return controller.create(req,res,next);
+});
+app.use((error,_req,res,_next)=>res.status(error.statusCode??500).json({success:false,code:error.code,message:error.message}));
 const baseDays = () =>
   Array.from({ length: 9 }, (_, d) => ({
     day: d + 1,
@@ -50,8 +59,8 @@ const replacement = (day, index) => ({
     name: `New ${day}/${index}`,
   },
 });
-const create = (changes) =>
-  repository.create({ itineraryId, userId: member, proposedData: { changes } });
+const create = (changes, userId = member) =>
+  repository.create({ itineraryId, userId, proposedData: { changes } });
 const review = (request, decision, changeIds) =>
   repository.review({
     itineraryId,
@@ -141,6 +150,7 @@ const itinerary = async () =>
     beforeEach(async () => {
       owner = randomUUID();
       member = randomUUID();
+      otherMember = randomUUID();
       itineraryId = randomUUID();
       const groupId = randomUUID();
       await pool.query(
@@ -160,8 +170,8 @@ const itinerary = async () =>
         [groupId, itineraryId],
       );
       await pool.query(
-        "INSERT INTO groups.group_members(group_id,user_id,status) VALUES($1,$2,'ACTIVE')",
-        [groupId, member],
+        "INSERT INTO groups.group_members(group_id,user_id,status) VALUES($1,$2,'ACTIVE'),($1,$3,'ACTIVE')",
+        [groupId, member, otherMember],
       );
     });
     test("one explicit replacement preserves all 9 days, 66 places and unrelated metadata", async () => {
@@ -227,9 +237,59 @@ const itinerary = async () =>
       await review(second, "ACCEPTED");
       expect((await itinerary()).days[0].items[0].place_id).toBe("new-1-0");
     });
+    test('duplicate pending original place returns 409 even for a different replacement, with no extra notice', async()=>{
+      const first=await create([replacement(1,0)]);
+      for(const change of [replacement(1,0),{...replacement(1,0),replacement:{item_type:'poi',place_id:'different',name:'Different'}}]){
+        await expect(create([change])).rejects.toMatchObject({statusCode:409,code:'ITINERARY.CHANGE_REQUEST_CONFLICT'});
+      }
+      expect((await pool.query('SELECT id FROM itinerary.itinerary_change_requests WHERE itinerary_id=$1',[itineraryId])).rows).toEqual([{id:first.id}]);
+      expect((await pool.query('SELECT id FROM chat.chat_messages WHERE itinerary_id=$1',[itineraryId])).rows).toHaveLength(1);
+      expect((await itinerary()).days).toEqual(baseDays());
+    });
+    test('concurrent duplicate submissions persist exactly one request and notice',async()=>{
+      const results=await Promise.allSettled([create([replacement(1,0)]),create([replacement(1,0)])]);
+      expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);
+      expect(results.find(r=>r.status==='rejected').reason).toMatchObject({statusCode:409});
+      expect((await pool.query('SELECT id FROM itinerary.itinerary_change_requests WHERE itinerary_id=$1',[itineraryId])).rows).toHaveLength(1);
+      expect((await pool.query('SELECT id FROM chat.chat_messages WHERE itinerary_id=$1',[itineraryId])).rows).toHaveLength(1);
+    });
+    test('HTTP response is 409 for duplicate while the original creation remains 201',async()=>{
+      const body={changes:[replacement(1,0)]};
+      expect((await httpRequest(app).post('/change-requests').send(body)).status).toBe(201);
+      const response=await httpRequest(app).post('/change-requests').send(body);
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({success:false,code:'ITINERARY.CHANGE_REQUEST_CONFLICT'});
+    });
+    test('overlapping multi-place submission fails atomically, but another day and another member are allowed',async()=>{
+      const days=baseDays();days[1].items[0].place_id='old-1-0';
+      await pool.query('UPDATE itinerary.itineraries SET itinerary_json=$2 WHERE id=$1',[itineraryId,{days}]);
+      await create([replacement(1,0)]);
+      await expect(create([replacement(1,1),replacement(1,0)])).rejects.toMatchObject({statusCode:409});
+      await expect(create([{...replacement(2,0),originalPlaceId:'old-1-0'}])).resolves.toMatchObject({status:'PENDING'});
+      await expect(create([replacement(1,0)],otherMember)).resolves.toMatchObject({status:'PENDING'});
+      expect((await pool.query('SELECT id FROM itinerary.itinerary_change_requests WHERE itinerary_id=$1',[itineraryId])).rows).toHaveLength(3);
+    });
+    test('resolved entries in a partially pending request do not block resubmission',async()=>{
+      const first=await create([replacement(1,0),replacement(1,1)]);
+      await review(first,'REJECTED',[first.place_changes[0].id]);
+      await expect(create([replacement(1,0)])).resolves.toMatchObject({status:'PENDING'});
+      await expect(create([replacement(1,1)])).rejects.toMatchObject({statusCode:409});
+    });
+    test.each(['REJECTED','CANCELLED','STALE'])('%s request does not block a new request',async status=>{
+      const first=await create([replacement(1,0)]);
+      await pool.query('UPDATE itinerary.itinerary_change_requests SET status=$2 WHERE id=$1',[first.id,status]);
+      await expect(create([replacement(1,0)])).resolves.toMatchObject({status:'PENDING'});
+    });
+    test('legacy complete-day request participates in duplicate detection in either direction',async()=>{
+      const day=baseDays()[0];day.items[0]={...day.items[0],...replacement(1,0).replacement};
+      const first=await create([replacement(1,0)]);
+      await expect(repository.create({itineraryId,userId:member,proposedData:{days:[day]}})).rejects.toMatchObject({statusCode:409});
+      await pool.query('UPDATE itinerary.itinerary_change_requests SET place_changes=NULL WHERE id=$1',[first.id]);
+      await expect(create([replacement(1,0)])).rejects.toMatchObject({statusCode:409});
+    });
     test("concurrent conflicting approvals serialize; loser is stale without changing the itinerary", async () => {
       const first = await create([replacement(1, 0)]),
-        second = await create([replacement(1, 0)]);
+        second = await create([replacement(1, 0)], otherMember);
       const results = await Promise.allSettled([
         review(first, "ACCEPTED"),
         review(second, "ACCEPTED"),
@@ -244,7 +304,7 @@ const itinerary = async () =>
     });
     test("only competing entries become stale; unrelated entries remain reviewable", async () => {
       const first = await create([replacement(1, 0)]);
-      const second = await create([replacement(1, 0), replacement(2, 0)]);
+      const second = await create([replacement(1, 0), replacement(2, 0)], otherMember);
       await review(first, "ACCEPTED");
       const { rows: [stored] } = await pool.query(
         'SELECT * FROM itinerary.itinerary_change_requests WHERE id=$1', [second.id]);
@@ -264,7 +324,7 @@ const itinerary = async () =>
       await pool.query('UPDATE itinerary.itineraries SET itinerary_json=$2 WHERE id=$1',
         [itineraryId, {days, summary: {num_days:9,total_places:66}}]);
       const first = await create([replacement(1, 0)]);
-      const competing = await create([replacement(1, 0)]);
+      const competing = await create([replacement(1, 0)], otherMember);
       const otherDay = await create([{...replacement(2, 0), originalPlaceId:"old-1-0"}]);
       await review(first, "REJECTED");
       expect((await pool.query('SELECT status FROM itinerary.itinerary_change_requests WHERE id=$1', [competing.id])).rows[0].status).toBe("PENDING");
@@ -317,7 +377,7 @@ const itinerary = async () =>
 
   test('notice failure rolls back itinerary and per-change decisions together',async()=>{
     const request=await create([replacement(1,0)]);
-    const competitor=await create([replacement(1,0)]);
+    const competitor=await create([replacement(1,0)],otherMember);
     await pool.query(`CREATE FUNCTION chat.fail_test_outbox() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test outbox failure'; END $$;
       CREATE TRIGGER fail_test_outbox BEFORE INSERT ON chat.event_outbox FOR EACH ROW EXECUTE FUNCTION chat.fail_test_outbox();`);
     try{
