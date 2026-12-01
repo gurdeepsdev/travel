@@ -920,6 +920,28 @@ paths:
         '404': { description: Community or active admin access unavailable }
         '409': { description: Last admin protection or resolved request conflict }
         '422': { description: Image is not an owned public ready image }
+  '/chat/conversations/{conversationId}/clear':
+    post:
+      tags: [Chat]
+      summary: Clear my direct or group chat across my devices
+      description: Hides all existing messages and attachments only for the caller. Other members retain their history; new messages remain visible. Does not leave the group or delete stored files. Sends a private chat.updated event of type conversation.cleared to this user's devices. Repeat clearing without new messages is idempotent.
+      operationId: clearChatConversation
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Chat cleared successfully
+          content:
+            application/json:
+              example: { success: true, message: Chat cleared successfully., data: { conversationId: '11111111-1111-4111-8111-111111111111', cleared: true } }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: CHAT.CLEAR_NOT_ALLOWED - only direct and group conversations support personal clearing }
+        '404': { description: Conversation unavailable }
   '/chat/conversations/{conversationId}/read':
     put:
       tags: [Chat]

@@ -4,6 +4,8 @@ const query = jest.fn(),
   emit = jest.fn(),
   log = jest.fn();
 const record = jest.fn();
+const enqueuePush = jest.fn();
+jest.unstable_mockModule('../../../src/realtime/chat-push.worker.js',()=>({enqueueChatPush:enqueuePush}));
 let journalCommitted = false;
 jest.unstable_mockModule(
   "../../../src/modules/chat/chat-events.service.js",
@@ -94,6 +96,18 @@ test("failed emission leaves the event unprocessed for retry", async () => {
     ),
   ).toBe(false);
   expect(log).toHaveBeenCalled();
+});
+test("clear-chat journal and delivery target only the clearing user", async () => {
+  query.mockResolvedValueOnce({ rows: [{ acquired: true }] })
+    .mockResolvedValueOnce({ rows: [{ id: '1', conversation_id: 'c', event_type: 'conversation.cleared', target_user_id: 'active' }] })
+    .mockResolvedValue({ rows: [] });
+  record.mockResolvedValue([{ userId: 'active', payload: { conversationId: 'c', type: 'conversation.cleared', messageId: null } }]);
+  await processChatEvents();
+  expect(recipients).toHaveBeenNthCalledWith(1, expect.anything(), 'c', ['active']);
+  expect(record).toHaveBeenCalledWith(expect.anything(), ['active'], expect.objectContaining({ target_user_id: 'active' }));
+  expect(emit).toHaveBeenCalledTimes(1);
+  expect(emit).toHaveBeenCalledWith('active', 'chat.updated', expect.objectContaining({ type: 'conversation.cleared' }));
+  expect(enqueuePush).not.toHaveBeenCalled();
 });
 test("missing migration does not log repeatedly", async () => {
   query.mockRejectedValue(Object.assign(Error("missing"), { code: "42P01" }));

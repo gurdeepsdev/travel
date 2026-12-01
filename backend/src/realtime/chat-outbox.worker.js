@@ -26,6 +26,7 @@ export async function processChatEvents() {
         const recipients = await Repository.recipients(
           client,
           event.conversation_id,
+          event.target_user_id ? [event.target_user_id] : null,
         );
         const notifications = [];
         for (let start = 0; start < recipients.length; start += 500) {
@@ -37,7 +38,7 @@ export async function processChatEvents() {
             )),
           );
         }
-        await enqueueChatPush(client, event);
+        if (!event.target_user_id) await enqueueChatPush(client, event);
         deliveries.push({ event, notifications });
       }
       await client.query(
