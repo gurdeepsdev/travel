@@ -150,6 +150,25 @@ class ItineraryChangeRequestsRepository {
 
       if (!rows[0]) return null;
       const changes = normalizePlaceChanges(rows[0].base_days, proposedData);
+      const targets = new Set(changes.map(change => JSON.stringify([change.day, placeId(change.before)])));
+      const { rows: pending } = await client.query(`
+        SELECT place_changes,base_days,proposed_data FROM itinerary.itinerary_change_requests
+        WHERE itinerary_id=$1::uuid AND requested_by=$2::uuid
+          AND status='PENDING' AND id<>$3::uuid`, [itineraryId, userId, rows[0].id]);
+      for (const existing of pending) {
+        let existingChanges = existing.place_changes;
+        if (!existingChanges) {
+          try { existingChanges = normalizePlaceChanges(existing.base_days, existing.proposed_data); }
+          catch (error) {
+            if (error.code === 'ITINERARY.CHANGE_REQUEST_CONFLICT') continue;
+            throw error;
+          }
+        }
+        if (existingChanges.some(change => change.status === 'PENDING' &&
+          targets.has(JSON.stringify([change.day, placeId(change.before)])))) {
+          placePatchError('You already have a pending change request for this place on this day.', 409);
+        }
+      }
       const {
         rows: [request],
       } = await client.query(

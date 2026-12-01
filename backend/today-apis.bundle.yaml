@@ -4728,6 +4728,12 @@ paths:
         originalPlaceId and replacement. Legacy complete day snapshots are supported;
         omitted days are preserved, but ambiguous partial item lists are rejected.
         The owner's status must be PLANNED, UPCOMING, or LIVE.
+        A member cannot submit another pending change for the same itinerary, day,
+        and original place, even with a different replacement. Returns 409
+        ITINERARY.CHANGE_REQUEST_CONFLICT; the entire overlapping submission is rejected
+        without another request or chat notice. Concurrent retries are protected.
+        Other members may propose alternatives. Resolved entries do not block resubmission;
+        legacy complete-day requests follow the same duplicate rule.
       operationId: createItineraryChangeRequest
       security: [{ bearerAuth: [] }]
       parameters:
@@ -4748,6 +4754,14 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: Itinerary unavailable or requester ineligible }
+        '409':
+          description: Same member already has a pending change for this original place on this day.
+          content:
+            application/json:
+              example:
+                success: false
+                code: ITINERARY.CHANGE_REQUEST_CONFLICT
+                message: You already have a pending change request for this place on this day.
     get:
       tags: [Itineraries]
       summary: List itinerary change requests
