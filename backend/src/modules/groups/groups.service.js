@@ -7,6 +7,12 @@ import { inspectProfilePhotoFile } from "../users/utils/profile-photo-file.util.
 import Repository from "./groups.repository.js";
 import { decodeCursor, encodeCursor } from "../../shared/utils/cursor.js";
 
+const invitationCoverImage = row => row.cover_asset_id ? {
+  assetId: row.cover_asset_id,
+  url: `/api/v1/media/assets/${encodeURIComponent(row.cover_asset_id)}/content`,
+  mimeType: row.cover_asset_mime_type,
+} : null;
+
 class GroupsService {
   async listInviteCandidates({ groupId, userId, limit = 20, cursor }) {
     const result = await Repository.listInviteCandidates({ groupId, userId, limit, cursor: decodeCursor(cursor) });
@@ -175,6 +181,7 @@ class GroupsService {
     return {
       id: row.id, groupId: row.group_id, itineraryId: row.itinerary_id,
       groupName: row.group_name, invitedUserId: row.invited_user_id,
+      coverImage: invitationCoverImage(row),
       invitedBy: row.invited_by, status: row.effective_status ?? row.status,
       message: row.message, expiresAt: row.expires_at, respondedAt: row.responded_at,
       createdAt: row.created_at, updatedAt: row.updated_at,
@@ -233,6 +240,7 @@ class GroupsService {
         id: invitation.id, groupId: invitation.group_id,
         itineraryId: result.itineraryId === undefined ? itineraryId : result.itineraryId,
         invitedUserId: invitation.invited_user_id, invitedBy: invitation.invited_by,
+        coverImage: invitationCoverImage(invitation),
         status: invitation.status, message: invitation.message,
         expiresAt: invitation.expires_at, createdAt: invitation.created_at,
         updatedAt: invitation.updated_at,

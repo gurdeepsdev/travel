@@ -3,6 +3,14 @@ import MediaRepository from "../media/media.repository.js";
 import { publishGroupNotice } from "./group-chat-notices.service.js";
 
 class GroupsRepository {
+  async invitationCoverImage({ client, groupId }) {
+    const { rows: [image] } = await client.query(`
+      SELECT a.id AS cover_asset_id,a.mime_type AS cover_asset_mime_type
+      FROM groups.groups g LEFT JOIN media.assets a ON a.id=g.cover_asset_id
+        AND a.deleted_at IS NULL AND a.is_public IS TRUE AND a.mime_type LIKE 'image/%'
+      WHERE g.id=$1::uuid`, [groupId]);
+    return image ?? { cover_asset_id: null, cover_asset_mime_type: null };
+  }
   async listInviteCandidates({ groupId, userId, limit, cursor }) {
     // Authorization and candidate visibility use the same database snapshot.
     const { rows } = await Database.query(`
@@ -504,11 +512,15 @@ class GroupsRepository {
   async listInvitations({ userId, limit, cursor, status }) {
     const { rows } = await Database.query(`
       SELECT invitation.*, g.itinerary_id, g.name AS group_name,
+        cover_asset.id AS cover_asset_id,cover_asset.mime_type AS cover_asset_mime_type,
         CASE WHEN invitation.status = 'PENDING' AND invitation.expires_at <= CURRENT_TIMESTAMP
           THEN 'EXPIRED' ELSE invitation.status END AS effective_status
       FROM groups.group_invitations invitation
       JOIN groups.groups g ON g.id = invitation.group_id
         AND g.status = 'ACTIVE' AND g.deleted_at IS NULL
+      LEFT JOIN media.assets cover_asset ON cover_asset.id=g.cover_asset_id
+        AND cover_asset.deleted_at IS NULL AND cover_asset.is_public IS TRUE
+        AND cover_asset.mime_type LIKE 'image/%'
       WHERE invitation.invited_user_id = $1::uuid
         AND (g.itinerary_id IS NULL OR EXISTS (
           SELECT 1 FROM itinerary.itineraries i WHERE i.id=g.itinerary_id AND i.deleted_at IS NULL
@@ -533,10 +545,14 @@ class GroupsRepository {
       if (!group) { return null; }
       const { rows: [invitation] } = await client.query(`
         SELECT invitation.*, g.itinerary_id, g.owner_id,
+          cover_asset.id AS cover_asset_id,cover_asset.mime_type AS cover_asset_mime_type,
           (invitation.expires_at <= CURRENT_TIMESTAMP) AS expired
         FROM groups.group_invitations invitation
         JOIN groups.groups g ON g.id = invitation.group_id
           AND g.status = 'ACTIVE' AND g.deleted_at IS NULL
+        LEFT JOIN media.assets cover_asset ON cover_asset.id=g.cover_asset_id
+          AND cover_asset.deleted_at IS NULL AND cover_asset.is_public IS TRUE
+          AND cover_asset.mime_type LIKE 'image/%'
         WHERE invitation.id = $1::uuid AND invitation.invited_user_id = $2::uuid
         FOR UPDATE OF invitation, g
       `, [invitationId, userId]);
@@ -589,7 +605,7 @@ class GroupsRepository {
         UPDATE groups.group_invitations SET status=$2, responded_at=CURRENT_TIMESTAMP,
           updated_at=CURRENT_TIMESTAMP WHERE id=$1 RETURNING *
       `, [invitationId, status]);
-      return { updated: true, invitation: { ...resolved, itinerary_id: invitation.itinerary_id } };
+      return { updated: true, invitation: { ...invitation, ...resolved } };
     });
   }
 
@@ -640,7 +656,8 @@ class GroupsRepository {
         WHERE group_id = $1::uuid AND invited_user_id = $2::uuid AND status = 'PENDING'
       `, [group.id, input.userId]);
       if (pending.length) {
-        return { created: false, invitation: pending[0], itineraryId: group.itinerary_id };
+        return { created: false, invitation: { ...pending[0],
+          ...await this.invitationCoverImage({ client, groupId: group.id }) }, itineraryId: group.itinerary_id };
       }
 
       const { rows } = await client.query(`
@@ -649,7 +666,8 @@ class GroupsRepository {
         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, CURRENT_TIMESTAMP + INTERVAL '7 days')
         RETURNING *
       `, [group.id, input.userId, userId, input.message ?? null]);
-      return { created: true, invitation: rows[0], itineraryId: group.itinerary_id };
+      return { created: true, invitation: { ...rows[0],
+        ...await this.invitationCoverImage({ client, groupId: group.id }) }, itineraryId: group.itinerary_id };
     });
   }
 
