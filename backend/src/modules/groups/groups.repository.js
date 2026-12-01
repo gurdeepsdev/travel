@@ -1,6 +1,7 @@
 import Database from "../../database/database-manager.js";
 import MediaRepository from "../media/media.repository.js";
 import { publishGroupNotice } from "./group-chat-notices.service.js";
+import Notifications from "../notifications/notification.repository.js";
 
 class GroupsRepository {
   async invitationCoverImage({ client, groupId }) {
@@ -666,6 +667,15 @@ class GroupsRepository {
         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, CURRENT_TIMESTAMP + INTERVAL '7 days')
         RETURNING *
       `, [group.id, input.userId, userId, input.message ?? null]);
+      await Notifications.createInTransaction(client, {
+        userId: rows[0].invited_user_id,
+        actorId: rows[0].invited_by,
+        eventKey: `group-invitation:${rows[0].id}:received`,
+        type: 'GROUP_INVITATION_RECEIVED',
+        title: 'New group invitation',
+        body: 'You received a group invitation.',
+        target: { type: 'GROUP', id: group.id },
+      });
       return { created: true, invitation: { ...rows[0],
         ...await this.invitationCoverImage({ client, groupId: group.id }) }, itineraryId: group.itinerary_id };
     });
