@@ -3,15 +3,18 @@ import express from 'express';
 import request from 'supertest';
 import pg from 'pg';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {userInfo} from 'node:os';
 import {randomUUID} from 'node:crypto';
 
-let directory,pool,owner,receiver,groupId,assetId;
+let directory,pool,owner,receiver,groupId,assetId,failJournal=false;
 const notice=jest.fn();
 jest.unstable_mockModule('../../../src/database/database-manager.js',()=>({default:{
   query:(...args)=>pool.query(...args),transaction:async fn=>{
-    const c=await pool.connect();try{await c.query('BEGIN');const r=await fn(c);await c.query('COMMIT');return r;}
+    const c=await pool.connect();try{await c.query('BEGIN');const r=await fn({query:(sql,args)=>{
+      if(failJournal&&sql.includes('INSERT INTO notification.event_outbox'))throw Error('journal unavailable');
+      return c.query(sql,args);
+    }});await c.query('COMMIT');return r;}
     catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
   },
 }}));
@@ -49,10 +52,15 @@ const image=()=>({assetId,url:`/api/v1/media/assets/${assetId}/content`,mimeType
       CREATE TABLE itinerary.itineraries(id uuid PRIMARY KEY,deleted_at timestamp);
       CREATE TABLE trip.trips(id uuid PRIMARY KEY,itinerary_id uuid);
       CREATE TABLE trip.trip_participants(trip_id uuid,user_id uuid,added_by uuid,status text DEFAULT 'ACTIVE',removed_at timestamp,joined_at timestamp,updated_at timestamp,UNIQUE(trip_id,user_id));`);
+    await pool.query('CREATE SCHEMA chat; CREATE TABLE auth.sessions(id uuid PRIMARY KEY,user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,expires_at timestamp NOT NULL)');
+    const chatMigration=readFileSync(new URL('../../../src/database/migrations/077_chat_inbox_notifications.sql',import.meta.url),'utf8');
+    await pool.query(chatMigration.slice(chatMigration.indexOf('CREATE TABLE chat.push_devices ('),chatMigration.indexOf('CREATE TABLE chat.push_outbox (')));
+    for(const file of ['093_notification_foundation.sql','094_notification_push_delivery.sql'])await pool.query(readFileSync(new URL('../../../src/database/migrations/'+file,import.meta.url),'utf8'));
   },30000);
   afterAll(async()=>{await pool?.end();if(directory){try{execFileSync('pg_ctl',['-D',`${directory}/data`,'-m','fast','-w','stop'],{stdio:'pipe'});}finally{rmSync(directory,{recursive:true,force:true});}}});
   beforeEach(async()=>{
-    await pool.query('TRUNCATE auth.users,users.profiles,users.connections,users.blocked_users,media.assets,groups.groups,groups.group_members,groups.group_invitations,itinerary.itineraries,trip.trips,trip.trip_participants');
+    failJournal=false;delete process.env.NOTIFICATION_PUSH_ENABLED;
+    await pool.query('TRUNCATE auth.users,users.profiles,users.connections,users.blocked_users,media.assets,groups.groups,groups.group_members,groups.group_invitations,itinerary.itineraries,trip.trips,trip.trip_participants CASCADE');
     notice.mockClear();owner=randomUUID();receiver=randomUUID();groupId=randomUUID();assetId=randomUUID();
     await pool.query("INSERT INTO auth.users VALUES($1,'ACTIVE'),($2,'ACTIVE');",[owner,receiver]);
     await pool.query('INSERT INTO users.profiles VALUES($1,$3,NULL),($2,$4,NULL)',[owner,receiver,'owner','receiver']);
@@ -60,6 +68,55 @@ const image=()=>({assetId,url:`/api/v1/media/assets/${assetId}/content`,mimeType
     await pool.query("INSERT INTO media.assets VALUES($1,'image/jpeg',true,NULL)",[assetId]);
     await pool.query("INSERT INTO groups.groups VALUES($1,$2,'Test group','ACTIVE',NULL,NULL,$3)",[groupId,owner,assetId]);
     await pool.query("INSERT INTO groups.group_members(group_id,user_id,status,role) VALUES($1,$2,'ACTIVE','ADMIN')",[groupId,owner]);
+  });
+  afterEach(()=>{delete process.env.NOTIFICATION_PUSH_ENABLED;failJournal=false;});
+  test('new invitation notifies only the invitee; retries and acceptance do not duplicate it',async()=>{
+    const first=await create();expect(first.status).toBe(200);
+    const id=first.body.data.invitation.id;
+    await create();await respond(id,'ACCEPTED');await respond(id,'ACCEPTED');
+    const rows=(await pool.query('SELECT * FROM notification.notifications')).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({user_id:receiver,actor_id:owner,type:'GROUP_INVITATION_RECEIVED',category:'GROUPS',event_key:`group-invitation:${id}:received`,target:{type:'GROUP',id:groupId},in_app:true,push:true});
+    expect((await pool.query('SELECT * FROM notification.event_outbox')).rows).toHaveLength(1);
+  });
+  test('notification failure rolls back the invitation',async()=>{
+    failJournal=true;expect((await create()).status).toBe(500);
+    for(const table of ['groups.group_invitations','notification.notifications','notification.event_outbox','notification.push_outbox'])expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(0);
+  });
+  test('concurrent invitation attempts create one invitation and one notification',async()=>{
+    const results=await Promise.all([create(),create(),create()]);
+    for(const result of results)expect(result.status).toBe(200);
+    expect(results.filter(result=>result.body.data.created)).toHaveLength(1);
+    for(const table of ['groups.group_invitations','notification.notifications','notification.event_outbox'])expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(1);
+  });
+  test('GROUPS opt-out preserves invitation without inbox or push jobs',async()=>{
+    process.env.NOTIFICATION_PUSH_ENABLED='true';
+    await pool.query("INSERT INTO notification.preferences(user_id,category,in_app,push) VALUES($1,'GROUPS',false,false)",[receiver]);
+    expect((await create()).status).toBe(200);
+    expect((await pool.query('SELECT in_app,push FROM notification.notifications')).rows).toEqual([{in_app:false,push:false}]);
+    for(const table of ['notification.event_outbox','notification.push_outbox'])expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(0);
+  });
+  test.each(['true','false'])('registered device push queue respects enabled=%s',async flag=>{
+    process.env.NOTIFICATION_PUSH_ENABLED=flag;
+    const session=randomUUID();await pool.query("INSERT INTO auth.sessions VALUES($1,$2,now()+interval '1 day')",[session,receiver]);
+    await pool.query("INSERT INTO chat.push_devices(id,user_id,session_id,platform,token,token_hash) VALUES($1,$2,$3,'android','group-invitation-token','group-invitation-hash')",[randomUUID(),receiver,session]);
+    expect((await create()).status).toBe(200);await create();
+    expect((await pool.query('SELECT * FROM notification.push_outbox')).rows).toHaveLength(flag==='true'?1:0);
+  });
+  test('expired invitation can be replaced with a distinct notification',async()=>{
+    const first=await create();const id=first.body.data.invitation.id;
+    await pool.query("UPDATE groups.group_invitations SET expires_at=now()-interval '1 day' WHERE id=$1",[id]);
+    const second=await create();expect(second.status).toBe(200);expect(second.body.data.invitation.id).not.toBe(id);
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(2);
+  });
+  test('unauthorized, blocked, unconnected and existing-member attempts do not notify',async()=>{
+    await pool.query("UPDATE groups.group_members SET role='MEMBER'");expect((await create()).status).not.toBe(200);
+    await pool.query("UPDATE groups.group_members SET role='ADMIN'");
+    await pool.query('INSERT INTO users.blocked_users VALUES($1,$2)',[receiver,owner]);expect((await create()).status).not.toBe(200);
+    await pool.query('DELETE FROM users.blocked_users');await pool.query('DELETE FROM users.connections');expect((await create()).status).not.toBe(200);
+    await pool.query('INSERT INTO users.connections(user_low_id,user_high_id) VALUES(LEAST($1::uuid,$2::uuid),GREATEST($1::uuid,$2::uuid))',[owner,receiver]);
+    await pool.query("INSERT INTO groups.group_members(group_id,user_id,status,role) VALUES($1,$2,'ACTIVE','MEMBER')",[groupId,receiver]);expect((await create()).status).not.toBe(200);
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(0);
   });
   test('create, idempotent create, list, accept and idempotent accept carry the same image',async()=>{
     const first=await create();expect(first.status).toBe(200);expect(first.body.data.invitation.coverImage).toEqual(image());
