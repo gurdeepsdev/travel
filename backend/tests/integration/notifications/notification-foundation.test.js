@@ -24,6 +24,7 @@ jest.unstable_mockModule('../../../src/middleware/auth.middleware.js',()=>({defa
 }}}));
 const {default:repository}=await import('../../../src/modules/notifications/notification.repository.js');
 const {default:connections}=await import('../../../src/modules/users/repositories/connections.repository.js');
+const {default:postReactions}=await import('../../../src/modules/posts/repositories/post-reactions.repository.js');
 const {default:router}=await import('../../../src/modules/notifications/notification.routes.js');
 const {processNotificationOutbox}=await import('../../../src/realtime/notification-outbox.worker.js');
 const {processNotificationPush}=await import('../../../src/realtime/notification-push.worker.js');
@@ -53,6 +54,11 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
         profile_photo_asset_id uuid, deleted_at timestamp);
       CREATE FUNCTION public.set_updated_at() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at=CURRENT_TIMESTAMP; RETURN NEW; END $$;`);
     await pool.query(readFileSync(new URL('../../../src/database/migrations/051_create_user_connections.sql',import.meta.url),'utf8'));
+    await pool.query(`CREATE SCHEMA explore;
+      CREATE TABLE explore.posts(id uuid PRIMARY KEY,user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,deleted_at timestamp);
+      CREATE TABLE explore.post_likes(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),post_id uuid REFERENCES explore.posts(id) ON DELETE CASCADE,
+        user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,reaction_type varchar NOT NULL,
+        created_at timestamp DEFAULT clock_timestamp(),updated_at timestamp DEFAULT clock_timestamp(),UNIQUE(post_id,user_id));`);
     const seededUser=randomUUID(),seededSession=randomUUID(),seededDevice=randomUUID();
     await pool.query("INSERT INTO auth.users VALUES($1,'ACTIVE')",[seededUser]);
     await pool.query("INSERT INTO auth.sessions VALUES($1,$2,CURRENT_TIMESTAMP+INTERVAL '1 day')",[seededSession,seededUser]);
@@ -74,6 +80,68 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
   });
   afterEach(()=>{delete process.env.NOTIFICATION_PUSH_ENABLED;delete process.env.NOTIFICATION_FCM_PROJECT_ID;delete process.env.NOTIFICATION_FCM_CREDENTIALS_FILE;delete process.env.NOTIFICATION_RELAY_URL;delete process.env.NOTIFICATION_RELAY_SECRET;});
   test('migration 094 preserves pre-existing users, sessions, registrations and foundation tables',()=>{expect(migrationPreserved).toBe(true);});
+  const newPost=async(owner=user)=>{const id=randomUUID();await pool.query('INSERT INTO explore.posts(id,user_id) VALUES($1,$2)',[id,owner]);return id;};
+  const react=(postId,userId=actor,reactionType='LOVE')=>postReactions.upsertReactionWithSummary({postId,userId,reactionType});
+  test('new post reaction notifies the owner with a POST target and preserves summary response',async()=>{
+    const post=await newPost();const result=await react(post);
+    expect(result.reaction).toMatchObject({post_id:post,user_id:actor,reaction_type:'LOVE'});
+    expect(result.reaction).not.toHaveProperty('reaction_created');
+    expect(result.summaryRows).toEqual([{reaction_type:'LOVE',reaction_count:'1'}]);
+    expect((await repository.list(user,{limit:20})).notifications).toEqual([expect.objectContaining({type:'POST_REACTION_RECEIVED',category:'EXPLORE',actorId:actor,target:{type:'POST',id:post}})]);
+    expect((await repository.unread(user)).unreadCount).toBe(1);
+    expect((await repository.list(actor,{limit:20})).notifications).toHaveLength(0);
+  });
+  test('reaction retries and emoji changes do not duplicate notifications; removal does not notify',async()=>{
+    const post=await newPost();const first=await react(post);await react(post);const changed=await react(post,actor,'LIKE');
+    expect(changed.reaction.id).toBe(first.reaction.id);
+    expect(changed.summaryRows).toEqual([{reaction_type:'LIKE',reaction_count:'1'}]);
+    await postReactions.deleteReaction({postId:post,userId:actor});
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(1);
+    expect((await pool.query('SELECT * FROM notification.event_outbox')).rows).toHaveLength(1);
+    const added=await react(post);expect(added.reaction.id).not.toBe(first.reaction.id);
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(2);
+  });
+  test('concurrent same-user reactions notify once and keep one reaction',async()=>{
+    const post=await newPost();await Promise.all([react(post),react(post),react(post)]);
+    for(const table of ['explore.post_likes','notification.notifications','notification.event_outbox'])expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(1);
+  });
+  test('updating a pre-existing reaction does not backfill notifications or change other reactions',async()=>{
+    const post=await newPost();
+    await pool.query("INSERT INTO explore.post_likes(post_id,user_id,reaction_type) VALUES($1,$2,'LIKE'),($1,$3,'LOVE')",[post,actor,other]);
+    const before=(await pool.query('SELECT * FROM explore.post_likes WHERE user_id=$1',[other])).rows;
+    const result=await react(post,actor,'LOVE');
+    expect(result.summaryRows).toEqual([{reaction_type:'LOVE',reaction_count:'2'}]);
+    expect((await pool.query('SELECT * FROM explore.post_likes WHERE user_id=$1',[other])).rows).toEqual(before);
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(0);
+  });
+  test('self reactions, blocked owners and deleted or inactive owners do not receive notifications',async()=>{
+    await react(await newPost(),user);
+    await pool.query('INSERT INTO users.blocked_users VALUES($1,$2)',[user,actor]);await react(await newPost());
+    await pool.query('DELETE FROM users.blocked_users');
+    await pool.query("UPDATE auth.users SET status='INACTIVE' WHERE id=$1",[user]);await react(await newPost());
+    await pool.query("UPDATE auth.users SET status='ACTIVE' WHERE id=$1",[user]);
+    await pool.query('UPDATE users.profiles SET deleted_at=now() WHERE user_id=$1',[user]);await react(await newPost());
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(0);
+  });
+  test('notification failure rolls back a new post reaction',async()=>{
+    const post=await newPost();failJournal=true;
+    await expect(react(post)).rejects.toThrow('journal unavailable');
+    for(const table of ['explore.post_likes','notification.notifications','notification.event_outbox'])expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(0);
+  });
+  test('EXPLORE preferences suppress inbox and push without preventing reactions',async()=>{
+    process.env.NOTIFICATION_PUSH_ENABLED='true';
+    await repository.updatePreferences(user,[{category:'EXPLORE',inApp:false,push:false}]);
+    await react(await newPost());
+    expect((await pool.query('SELECT * FROM explore.post_likes')).rows).toHaveLength(1);
+    expect((await repository.list(user,{limit:20})).notifications).toHaveLength(0);
+    expect((await pool.query('SELECT * FROM notification.push_outbox')).rows).toHaveLength(0);
+  });
+  test.each(['true','false'])('reaction push queue respects enabled=%s with a registered device',async flag=>{
+    process.env.NOTIFICATION_PUSH_ENABLED=flag;
+    await pool.query("INSERT INTO chat.push_devices(id,user_id,session_id,platform,token,token_hash) VALUES($1,$2,$3,'android','reaction-test-token','reaction-test-hash')",[randomUUID(),user,session]);
+    const post=await newPost();await react(post);await react(post);
+    expect((await pool.query('SELECT * FROM notification.push_outbox')).rows).toHaveLength(flag==='true'?1:0);
+  });
   const sendConnection=()=>connections.sendRequest({senderUserId:actor,receiverUserId:user});
   const respondConnection=(requestId,action='ACCEPT',receiverUserId=user)=>connections.respondToRequest({requestId,action,receiverUserId});
   test('connection send and accept notify the correct recipient once with actor profile targets',async()=>{
