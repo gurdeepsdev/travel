@@ -3,6 +3,8 @@ import axios from "axios";
 import Database from "../database/database-manager.js";
 import logger from "../core/logger/logger.js";
 import {relayConfiguration,sendRelayPayload} from '../modules/notifications/notification-fcm.service.js';
+import { hydrateNotifications } from '../modules/notifications/notification-presentation.js';
+import { notificationPushMetadata } from '../modules/notifications/notification-navigation.js';
 
 let timer,
   busy = false;
@@ -17,9 +19,10 @@ export function chatPushConfiguration() {
 }
 export async function sendChatPush(row) {
   const configuration=chatPushConfiguration();
+  const data=notificationPushMetadata({...row,target:{type:'CONVERSATION',id:row.conversation_id}});
   if(configuration.relayUrl){
     await sendRelayPayload(configuration,{kind:'CHAT',token:row.token,conversationId:row.conversation_id,
-      messageId:row.message_id,eventId:String(row.event_id)});
+      messageId:row.message_id,eventId:String(row.event_id),data});
     return;
   }
   const project = process.env.CHAT_FCM_PROJECT_ID;
@@ -49,6 +52,7 @@ export async function sendChatPush(row) {
           conversationId: row.conversation_id,
           messageId: row.message_id,
           eventId: String(row.event_id),
+          ...data,
         },
       },
     },
@@ -85,7 +89,7 @@ export async function processChatPush(send = sendChatPush) {
         WHERE p.completed_at IS NULL AND p.next_attempt_at<=CURRENT_TIMESTAMP ORDER BY p.id LIMIT 5 FOR UPDATE OF p SKIP LOCKED`);
       for (const row of rows) {
         const { rows: eligible } = await client.query(
-          `SELECT 1 FROM chat.push_devices d JOIN auth.sessions a ON a.id=d.session_id
+          `SELECT m.sent_by AS actor_id FROM chat.push_devices d JOIN auth.sessions a ON a.id=d.session_id
           JOIN auth.users u ON u.id=d.user_id JOIN chat.chat_messages m ON m.id=$2
           WHERE d.id=$1 AND d.enabled AND u.status='ACTIVE' AND a.expires_at>CURRENT_TIMESTAMP AND m.deleted_at IS NULL
           AND EXISTS(SELECT 1 FROM chat.accessible_conversations(d.user_id) c WHERE c.id=$3 AND c.request_status='ACCEPTED')
@@ -103,7 +107,10 @@ export async function processChatPush(send = sendChatPush) {
           continue;
         }
         try {
-          await send(row);
+          const presentation=eligible[0].actor_id ? (await hydrateNotifications(client,[{
+            user_id:row.user_id,actor_id:eligible[0].actor_id,target:{type:'CONVERSATION',id:row.conversation_id},
+          }]))[0] : {};
+          await send({...row,...presentation});
           await client.query(
             "UPDATE chat.push_outbox SET completed_at=CURRENT_TIMESTAMP,attempts=attempts+1 WHERE id=$1",
             [row.id],

@@ -7141,20 +7141,46 @@ components:
                     updatedAt: { type: string, format: date-time }
     AppNotification:
       type: object
-      required: [id, type, category, priority, actorId, title, body, target, readAt, createdAt]
+      required: [id, type, category, priority, actorId, actor, deepLink, navigation, title, body, target, readAt, createdAt]
       properties:
         id: { type: string, format: uuid }
         type: { type: string, description: Server-defined event type from the approved notification matrix. }
         category: { type: string, enum: [CONNECTIONS, CHAT, GROUPS, TRIPS, TRAVEL, EXPLORE, VERIFICATION, EXPENSES, MODERATION, DOCUMENTS] }
         priority: { type: string, enum: [LOW, NORMAL, HIGH, URGENT] }
         actorId: { type: string, format: uuid, nullable: true }
+        actor:
+          type: object
+          nullable: true
+          description: Current active actor profile; null for system, deleted, inactive or blocked actors. No private contact details.
+          properties:
+            userId: { type: string, format: uuid }
+            username: { type: string, nullable: true }
+            displayName: { type: string, nullable: true }
+            profilePhoto:
+              type: object
+              nullable: true
+              properties:
+                assetId: { type: string, format: uuid }
+                url: { type: string, description: May be relative to the API origin. }
+                mimeType: { type: string }
+        deepLink: { type: string, format: uri, nullable: true, description: Canonical https://artictern.com link; null when no supported destination is available. }
+        navigation:
+          type: object
+          required: [deepLink, screen, params]
+          properties:
+            deepLink: { type: string, format: uri, nullable: true }
+            screen: { type: string, enum: [USER_PROFILE, POST, ITINERARY, COMMUNITY, GROUP, GROUP_INVITATIONS, CHAT, NOTIFICATIONS] }
+            params:
+              type: object
+              additionalProperties: { type: string }
+              description: Stable resource identifiers; group invitations include groupId and invitationId. Check current invitation state before actions. NOTIFICATIONS is the safe fallback.
         title: { type: string, maxLength: 120 }
         body: { type: string, maxLength: 500 }
         target:
           type: object
           required: [type, id]
           properties:
-            type: { type: string, enum: [USER, POST, COMMENT, CONVERSATION, GROUP, ITINERARY, EXPENSE, PLACE, DOCUMENT, SUPPORT] }
+            type: { type: string, enum: [USER, POST, COMMENT, CONVERSATION, GROUP, ITINERARY, COMMUNITY, EXPENSE, PLACE, DOCUMENT, SUPPORT] }
             id: { type: string, format: uuid }
         readAt: { type: string, format: date-time, nullable: true }
         createdAt: { type: string, format: date-time }

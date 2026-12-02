@@ -59,6 +59,7 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
       CREATE TABLE explore.post_likes(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),post_id uuid REFERENCES explore.posts(id) ON DELETE CASCADE,
         user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,reaction_type varchar NOT NULL,
         created_at timestamp DEFAULT clock_timestamp(),updated_at timestamp DEFAULT clock_timestamp(),UNIQUE(post_id,user_id));`);
+    await pool.query('CREATE TABLE chat.conversations(id uuid PRIMARY KEY,group_id uuid,community_id uuid)');
     const seededUser=randomUUID(),seededSession=randomUUID(),seededDevice=randomUUID();
     await pool.query("INSERT INTO auth.users VALUES($1,'ACTIVE')",[seededUser]);
     await pool.query("INSERT INTO auth.sessions VALUES($1,$2,CURRENT_TIMESTAMP+INTERVAL '1 day')",[seededSession,seededUser]);
@@ -80,6 +81,38 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
   });
   afterEach(()=>{delete process.env.NOTIFICATION_PUSH_ENABLED;delete process.env.NOTIFICATION_FCM_PROJECT_ID;delete process.env.NOTIFICATION_FCM_CREDENTIALS_FILE;delete process.env.NOTIFICATION_RELAY_URL;delete process.env.NOTIFICATION_RELAY_SECRET;});
   test('migration 094 preserves pre-existing users, sessions, registrations and foundation tables',()=>{expect(migrationPreserved).toBe(true);});
+  test('create, list, realtime and mark-read expose consistent current actor and navigation',async()=>{
+    await pool.query('UPDATE users.profiles SET username=$2,display_name=$3 WHERE user_id=$1',[actor,'actor_name','Actor Name']);
+    const photo=randomUUID();await pool.query("INSERT INTO media.assets(id,storage_provider,storage_key,mime_type,is_public) VALUES($1,'local','photo.png','image/png',true)",[photo]);
+    await pool.query('UPDATE users.profiles SET profile_photo_asset_id=$2 WHERE user_id=$1',[actor,photo]);
+    const {notification}=await create(input({type:'CONNECTION_REQUEST_RECEIVED',target:{type:'USER',id:actor}}));
+    const expected={deepLink:'https://artictern.com/u/actor_name',actor:{userId:actor,username:'actor_name',displayName:'Actor Name',profilePhoto:{assetId:photo,url:`/api/v1/media/assets/${photo}/content`,mimeType:'image/png'}},navigation:{deepLink:'https://artictern.com/u/actor_name',screen:'USER_PROFILE',params:{userId:actor,username:'actor_name'}}};
+    expect(notification).toMatchObject(expected);
+    expect((await api('get')).body.data.notifications[0]).toMatchObject(expected);
+    const emit=jest.fn();await processNotificationOutbox(emit);expect(emit).toHaveBeenCalledWith(user,'notification.created',expect.objectContaining({notification:expect.objectContaining(expected)}));
+    expect((await repository.read(user,notification.id)).notification).toMatchObject(expected);
+    await pool.query('UPDATE users.profiles SET username=$2 WHERE user_id=$1',[actor,'renamed']);
+    expect((await repository.list(user,{limit:20})).notifications[0].deepLink).toBe('https://artictern.com/u/renamed');
+    await pool.query('UPDATE users.profiles SET deleted_at=now() WHERE user_id=$1',[actor]);
+    const hidden=(await repository.list(user,{limit:20})).notifications[0];expect(hidden.actor).toBeNull();expect(hidden.deepLink).toBeNull();expect(hidden.actorId).toBe(actor);
+  });
+  test('private or deleted photos and blocked actors do not expose actor photos or profile details',async()=>{
+    const photo=randomUUID();await pool.query("INSERT INTO media.assets(id,storage_provider,storage_key,mime_type,is_public) VALUES($1,'local','private.png','image/png',false)",[photo]);
+    await pool.query('UPDATE users.profiles SET profile_photo_asset_id=$2 WHERE user_id=$1',[actor,photo]);
+    await create();expect((await repository.list(user,{limit:20})).notifications[0].actor.profilePhoto).toBeNull();
+    await pool.query('INSERT INTO users.blocked_users VALUES($1,$2)',[user,actor]);
+    expect((await repository.list(user,{limit:20})).notifications[0].actor).toBeNull();
+  });
+  test('conversation notifications hydrate group/community navigation without changing the target',async()=>{
+    for(const field of ['group_id','community_id']){
+      const conversation=randomUUID(),targetId=randomUUID();
+      await pool.query(`INSERT INTO chat.conversations(id,${field}) VALUES($1,$2)`,[conversation,targetId]);
+      const {notification}=await create(input({type:'GROUP_MESSAGE_RECEIVED',target:{type:'CONVERSATION',id:conversation}}));
+      expect(notification.target).toEqual({type:'CONVERSATION',id:conversation});
+      expect(notification.deepLink).toBe(`https://artictern.com/${field==='group_id'?'group':'community'}/${targetId}`);
+      expect(notification.navigation.params.conversationId).toBe(conversation);
+    }
+  });
   const newPost=async(owner=user)=>{const id=randomUUID();await pool.query('INSERT INTO explore.posts(id,user_id) VALUES($1,$2)',[id,owner]);return id;};
   const react=(postId,userId=actor,reactionType='LOVE')=>postReactions.upsertReactionWithSummary({postId,userId,reactionType});
   test('new post reaction notifies the owner with a POST target and preserves summary response',async()=>{
@@ -402,6 +435,7 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
     await processNotificationPush(send);expect(send).not.toHaveBeenCalled();
     await pool.query("UPDATE notification.push_outbox SET lease_until=clock_timestamp()-INTERVAL '1 second'");
     await processNotificationPush(send);expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({actor_id:actor,actor:expect.objectContaining({userId:actor}),navigation:expect.objectContaining({screen:'POST',deepLink:expect.stringContaining('https://artictern.com/post/')})}));
   });
   test.each([['put','/push-devices'],['delete','/push-devices/11111111-1111-4111-8111-111111111111']])('%s %s requires authentication',async(method,path)=>{
     expect((await request(app)[method](`/api/v1/notifications${path}`)).status).toBe(401);

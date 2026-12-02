@@ -1,0 +1,51 @@
+const origin = 'https://artictern.com';
+const link = (path, id) => `${origin}/${path}/${encodeURIComponent(id)}`;
+
+export function notificationNavigation(row, targetUser = null, conversation = null) {
+  const { type, id } = row.target;
+  const params = {};
+  let screen = 'NOTIFICATIONS', deepLink = null;
+  if (type === 'USER') {
+    params.userId = id;
+    if (targetUser?.username) {
+      params.username = targetUser.username;
+      screen = 'USER_PROFILE'; deepLink = link('u', targetUser.username);
+    }
+  } else if (type === 'POST') {
+    params.postId = id; screen = 'POST'; deepLink = link('post', id);
+  } else if (type === 'ITINERARY') {
+    params.itineraryId = id; screen = 'ITINERARY'; deepLink = link('itinerary', id);
+  } else if (type === 'COMMUNITY') {
+    params.communityId = id; screen = 'COMMUNITY'; deepLink = link('community', id);
+  } else if (type === 'GROUP') {
+    params.groupId = id; screen = 'GROUP'; deepLink = link('group', id);
+    if (row.type === 'GROUP_INVITATION_RECEIVED') {
+      screen = 'GROUP_INVITATIONS';
+      const invitationId = /^group-invitation:([0-9a-f-]{36}):received$/i.exec(row.event_key ?? '')?.[1];
+      if (invitationId) params.invitationId = invitationId;
+    }
+  } else if (type === 'CONVERSATION') {
+    params.conversationId = id;
+    if (conversation?.group_id) {
+      params.groupId = conversation.group_id; screen = 'GROUP'; deepLink = link('group', conversation.group_id);
+    } else if (conversation?.community_id) {
+      params.communityId = conversation.community_id; screen = 'COMMUNITY'; deepLink = link('community', conversation.community_id);
+    } else { screen = 'CHAT'; deepLink = link('chat', id); }
+  } else {
+    const key = {COMMENT:'commentId',EXPENSE:'expenseId',PLACE:'placeId',DOCUMENT:'documentId',SUPPORT:'supportId'}[type];
+    if (key) params[key] = id;
+  }
+  return { deepLink, screen, params };
+}
+
+// FCM data values must be strings; do not serialize full actor objects or private content.
+export function notificationPushMetadata(row) {
+  const navigation = row.navigation ?? notificationNavigation(row);
+  const data = { navigationScreen: navigation.screen };
+  if (navigation.deepLink) data.deepLink = navigation.deepLink;
+  Object.assign(data, navigation.params);
+  if (row.actor_id) data.actorId = row.actor_id;
+  if (row.actor?.username) data.actorUsername = row.actor.username.slice(0,128);
+  if (row.actor?.displayName) data.actorDisplayName = row.actor.displayName.slice(0,160);
+  return data;
+}

@@ -16,7 +16,7 @@ test('chat signs a relay payload with unchanged navigation IDs and no Firebase k
   process.env.CHAT_RELAY_URL='https://relay.example/send';process.env.CHAT_RELAY_SECRET='a'.repeat(64);
   await sendChatPush(row);expect(Auth).not.toHaveBeenCalled();expect(getAccessToken).not.toHaveBeenCalled();
   const [url,body,config]=post.mock.calls[0];expect(url).toBe(process.env.CHAT_RELAY_URL);
-  expect(JSON.parse(body)).toEqual({kind:'CHAT',token:row.token,conversationId:row.conversation_id,messageId:row.message_id,eventId:row.event_id});
+  expect(JSON.parse(body)).toEqual({kind:'CHAT',token:row.token,conversationId:row.conversation_id,messageId:row.message_id,eventId:row.event_id,data:{deepLink:`https://artictern.com/chat/${row.conversation_id}`,navigationScreen:'CHAT',conversationId:row.conversation_id}});
   expect(config.headers['X-Relay-Signature']).toBe(createHmac('sha256',process.env.CHAT_RELAY_SECRET).update(`${config.headers['X-Relay-Timestamp']}\nPOST\n/send\n${body}`).digest('hex'));
   expect(config).toMatchObject({timeout:15000,maxRedirects:0});
 });
@@ -36,7 +36,7 @@ test('direct chat FCM transport and payload remain unchanged when relay is absen
   process.env.CHAT_FCM_PROJECT_ID='artictern-7a286';process.env.CHAT_FCM_CREDENTIALS_FILE='/private/chat.json';
   await sendChatPush(row);
   expect(Auth).toHaveBeenCalledWith({keyFile:'/private/chat.json',scopes:['https://www.googleapis.com/auth/firebase.messaging']});
-  expect(post).toHaveBeenCalledWith('https://fcm.googleapis.com/v1/projects/artictern-7a286/messages:send',{message:{token:row.token,notification:{title:'New message',body:'Open Artictern to view it.'},data:{conversationId:row.conversation_id,messageId:row.message_id,eventId:row.event_id}}},expect.objectContaining({timeout:5000,maxRedirects:0}));
+  expect(post).toHaveBeenCalledWith('https://fcm.googleapis.com/v1/projects/artictern-7a286/messages:send',{message:{token:row.token,notification:{title:'New message',body:'Open Artictern to view it.'},data:{conversationId:row.conversation_id,messageId:row.message_id,eventId:row.event_id,deepLink:`https://artictern.com/chat/${row.conversation_id}`,navigationScreen:'CHAT'}}},expect.objectContaining({timeout:5000,maxRedirects:0}));
 });
 test('disabled push never starts a timer, queries or sends despite configured relay',async()=>{
   process.env.NOTIFICATION_RELAY_URL='https://relay.example/send';process.env.NOTIFICATION_RELAY_SECRET='a'.repeat(64);

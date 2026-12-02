@@ -5,6 +5,21 @@ import {GoogleAuth} from 'google-auth-library';
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fail=status=>Object.assign(new Error('Relay request failed.'),{status});
+const metadataKeys=new Set(['deepLink','navigationScreen','actorId','actorUsername','actorDisplayName','userId','username',
+  'postId','commentId','conversationId','groupId','invitationId','itineraryId','communityId','expenseId','placeId','documentId','supportId']);
+function metadata(value) {
+  if(value===undefined)return {};
+  if(!value||typeof value!=='object'||Array.isArray(value)||Buffer.byteLength(JSON.stringify(value))>2000)throw fail(400);
+  for(const [key,item] of Object.entries(value)){
+    if(!metadataKeys.has(key)||typeof item!=='string'||item.length>512)throw fail(400);
+    if(key==='deepLink'){
+      let url;try{url=new URL(item);}catch{throw fail(400);}
+      if(url.origin!=='https://artictern.com'||url.username||url.password||url.search||url.hash||!/^\/(u|post|itinerary|community|group|chat)\/[^/]+$/.test(url.pathname))throw fail(400);
+    }
+    if(key.endsWith('Id')&&!uuid.test(item))throw fail(400);
+  }
+  return value;
+}
 export function createRelay({secret,project,auth=new GoogleAuth({scopes:['https://www.googleapis.com/auth/firebase.messaging']}),http=fetch,now=Date.now}={}){
   if(typeof secret!=='string'||secret.length<64||!/^[a-z][a-z0-9-]{4,61}[a-z0-9]$/.test(project||''))throw fail(503);
   return createServer(async(req,res)=>{
@@ -25,6 +40,7 @@ export function createRelay({secret,project,auth=new GoogleAuth({scopes:['https:
       if(chat){
         if(!uuid.test(input.conversationId||'')||!uuid.test(input.messageId||'')||typeof input.eventId!=='string'||!/^\d{1,20}$/.test(input.eventId))throw fail(400);
       }else if(!uuid.test(input.notificationId||'')||typeof input.type!=='string'||!/^[A-Z_]{1,80}$/.test(input.type)||typeof input.target?.type!=='string'||!/^[A-Z_]{1,40}$/.test(input.target.type)||!uuid.test(input.target.id||''))throw fail(400);
+      const navigation=metadata(input.data);
       let timer;
       const token=await Promise.race([auth.getAccessToken(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(fail(503)),5000);})]).finally(()=>clearTimeout(timer));
       if(!token)throw fail(503);
@@ -33,10 +49,10 @@ export function createRelay({secret,project,auth=new GoogleAuth({scopes:['https:
         headers:{'content-type':'application/json',authorization:`Bearer ${token}`},
         body:JSON.stringify({message:chat?{token:input.token,
           notification:{title:'New message',body:'Open Artictern to view it.'},
-          data:{conversationId:input.conversationId,messageId:input.messageId,eventId:input.eventId},
+          data:{...navigation,conversationId:input.conversationId,messageId:input.messageId,eventId:input.eventId},
         }:{token:input.token,
           notification:{title:'Artictern',body:'Open Artictern to view your update.'},
-          data:{notificationId:input.notificationId,type:input.type,targetType:input.target.type,targetId:input.target.id},
+          data:{...navigation,notificationId:input.notificationId,type:input.type,targetType:input.target.type,targetId:input.target.id},
           android:{ttl:'86400s',notification:{tag:input.notificationId}},
           apns:{headers:{'apns-collapse-id':input.notificationId}},
         }}),

@@ -21,6 +21,25 @@ test('authenticated delivery uses ADC and fixed privacy-safe payload',async t=>{
   assert.equal(JSON.parse(sent.options.body).message.notification.body,'Open Artictern to view your update.');
   assert.equal(sent.options.redirect,'error');
 });
+test('navigation and actor data survive generic and chat relay without overriding legacy IDs',async t=>{
+  const sent=[];
+  const f=await fixture(t,async(_url,options)=>{sent.push(JSON.parse(options.body).message);return new Response('{}',{status:200});});
+  const data={deepLink:`https://artictern.com/group/${input.target.id}`,navigationScreen:'GROUP_INVITATIONS',groupId:input.target.id,invitationId:input.notificationId,actorId:input.notificationId,actorUsername:'tester',actorDisplayName:'Test User'};
+  assert.equal((await f.send({body:JSON.stringify({...input,data})})).status,200);
+  assert.equal(sent[0].data.actorUsername,'tester');assert.equal(sent[0].data.invitationId,input.notificationId);
+  assert.equal(sent[0].data.notificationId,input.notificationId);assert.equal(sent[0].data.deepLink,data.deepLink);
+  const chat={kind:'CHAT',token:input.token,conversationId:input.notificationId,messageId:input.target.id,eventId:'123',data:{deepLink:`https://artictern.com/chat/${input.notificationId}`,navigationScreen:'CHAT',actorId:input.target.id,actorUsername:'sender'}};
+  assert.equal((await f.send({body:JSON.stringify(chat)})).status,200);
+  assert.equal(sent[1].data.conversationId,chat.conversationId);assert.equal(sent[1].data.actorUsername,'sender');
+  assert.equal(sent[1].notification.body,'Open Artictern to view it.');
+});
+test('malformed and untrusted navigation metadata fails before OAuth or FCM',async t=>{
+  const f=await fixture(t,()=>{throw Error('Must not send');});
+  for(const data of [{deepLink:'https://evil.example/post/id'},{deepLink:'http://artictern.com/post/id'},{deepLink:'https://artictern.com/post/id?token=secret'},{deepLink:'https://user:pass@artictern.com/post/id'},{deepLink:'https://artictern.com/unknown/id'},{actorId:'invalid'},{actorUsername:{}},{token:'override'},{navigationScreen:'x'.repeat(2001)},[]]){
+    assert.equal((await f.send({body:JSON.stringify({...input,data})})).status,400);
+  }
+  assert.equal(f.authCalls(),0);
+});
 test('bad signature, expired timestamp and invalid payload never contact Firebase',async t=>{
   const f=await fixture(t,()=>{throw Error('Must not send');});
   assert.equal((await f.send({signature:'0'.repeat(64)})).status,401);

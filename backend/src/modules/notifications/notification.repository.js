@@ -4,10 +4,12 @@ import { decodeCursor, encodeCursor } from '../../shared/utils/cursor.js';
 import { categories, notificationTypes } from './notification.types.js';
 import { notificationInput } from './notification.validation.js';
 import { enqueueNotificationPush } from './notification-push.repository.js';
+import { hydrateNotifications } from './notification-presentation.js';
 
 export const mapNotification = row => ({ id: row.id, type: row.type, category: row.category,
   priority: row.priority, actorId: row.actor_id, title: row.title, body: row.body, target: row.target,
-  readAt: row.read_at, createdAt: row.created_at });
+  readAt: row.read_at, createdAt: row.created_at, actor: row.actor ?? null,
+  navigation: row.navigation, deepLink: row.navigation?.deepLink ?? null });
 const one = async (client, sql, args) => (await client.query(sql,args)).rows[0];
 const journal = (client,userId,type,id=null,payload={}) => client.query(`INSERT INTO notification.event_outbox
   (user_id,notification_id,event_type,payload) VALUES($1,$2,$3,$4::jsonb)`,[userId,id,type,JSON.stringify(payload)]);
@@ -31,7 +33,7 @@ export class NotificationRepository {
     if (!row) return { notification:null,created:false };
     if (inApp) await journal(client,value.userId,'notification.created',row.id);
     await enqueueNotificationPush(client,row);
-    return { notification:inApp?mapNotification(row):null,created:true };
+    return { notification:inApp?mapNotification((await hydrateNotifications(client,[row]))[0]):null,created:true };
   }
   async list(userId,{limit,cursor,unreadOnly=false}) {
     const position=decodeCursor(cursor);
@@ -40,7 +42,7 @@ export class NotificationRepository {
       AND ($3::timestamptz IS NULL OR (created_at,id)<($3::timestamptz,$4::uuid))
       ORDER BY created_at DESC,id DESC LIMIT $5`,[userId,unreadOnly,position?.createdAt??null,position?.id??null,limit+1]);
     const page=rows.slice(0,limit),last=page.at(-1),hasMore=rows.length>limit;
-    return { notifications:page.map(mapNotification),pagination:{hasMore,nextCursor:hasMore?encodeCursor({createdAt:last.cursor_time,id:last.id}):null} };
+    return { notifications:(await hydrateNotifications(Database,page)).map(mapNotification),pagination:{hasMore,nextCursor:hasMore?encodeCursor({createdAt:last.cursor_time,id:last.id}):null} };
   }
   async unread(userId) {
     const row=await one(Database,'SELECT COUNT(*)::int AS count FROM notification.notifications WHERE user_id=$1 AND in_app AND read_at IS NULL',[userId]);
@@ -50,10 +52,10 @@ export class NotificationRepository {
     return Database.transaction(async client=>{
       const row=await one(client,'SELECT * FROM notification.notifications WHERE id=$1 AND user_id=$2 AND in_app FOR UPDATE',[id,userId]);
       if(!row)throw new AppError({code:'NOTIFICATION.NOT_FOUND',statusCode:404,message:'Notification is unavailable.'});
-      if(row.read_at)return {notification:mapNotification(row),updated:false};
+      if(row.read_at)return {notification:mapNotification((await hydrateNotifications(client,[row]))[0]),updated:false};
       const updated=await one(client,'UPDATE notification.notifications SET read_at=clock_timestamp() WHERE id=$1 RETURNING *',[id]);
       await journal(client,userId,'notification.read',id,{all:false,notificationId:id,readAt:updated.read_at});
-      return {notification:mapNotification(updated),updated:true};
+      return {notification:mapNotification((await hydrateNotifications(client,[updated]))[0]),updated:true};
     });
   }
   async readAll(userId) {

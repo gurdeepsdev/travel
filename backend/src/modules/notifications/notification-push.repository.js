@@ -1,4 +1,5 @@
 import { pushEnabled } from './notification-fcm.service.js';
+import { hydrateNotifications } from './notification-presentation.js';
 
 export async function enqueueNotificationPush(client,notification) {
   // Chat has its own established FCM path; do not send duplicate chat pushes.
@@ -19,7 +20,7 @@ export async function claimNotificationPush(client) {
 }
 
 export async function eligibleNotificationPush(client,row) {
-  const {rows}=await client.query(`SELECT n.id AS notification_id,n.type,n.target,d.token,d.token_hash,d.id AS device_id
+  const {rows}=await client.query(`SELECT n.id AS notification_id,n.user_id,n.actor_id,n.event_key,n.type,n.target,d.token,d.token_hash,d.id AS device_id
     FROM notification.push_outbox q JOIN notification.notifications n ON n.id=q.notification_id
     JOIN auth.users u ON u.id=n.user_id AND u.status='ACTIVE'
     JOIN chat.push_devices d ON d.id=q.device_id AND d.user_id=n.user_id AND d.enabled
@@ -31,5 +32,5 @@ export async function eligibleNotificationPush(client,row) {
     AND COALESCE(pref.push,true)
     AND NOT EXISTS(SELECT 1 FROM users.blocked_users b WHERE
       (b.user_id=n.user_id AND b.blocked_user_id=n.actor_id) OR (b.user_id=n.actor_id AND b.blocked_user_id=n.user_id))`,[row.id,row.lease_token]);
-  return rows[0];
+  return (await hydrateNotifications(client,rows))[0];
 }
