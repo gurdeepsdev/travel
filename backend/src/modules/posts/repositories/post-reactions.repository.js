@@ -1,4 +1,5 @@
 import Database from "../../../database/database-manager.js";
+import Notifications from "../../notifications/notification.repository.js";
 
 class PostReactionsRepository {
   /**
@@ -92,7 +93,9 @@ class PostReactionsRepository {
           user_id,
           reaction_type,
           created_at,
-          updated_at
+          updated_at,
+          -- Distinguish insertion from ON CONFLICT updates, including concurrent retries.
+          (xmax = 0) AS reaction_created
       ),
 
       summary_source AS (
@@ -138,6 +141,7 @@ class PostReactionsRepository {
         upserted_reaction.reaction_type,
         upserted_reaction.created_at,
         upserted_reaction.updated_at,
+        upserted_reaction.reaction_created,
 
         reaction_summary.reaction_type
           AS summary_reaction_type,
@@ -154,9 +158,10 @@ class PostReactionsRepository {
           ASC
     `;
 
+    return Database.transaction(async client => {
     const {
       rows,
-    } = await Database.query(
+    } = await client.query(
       sql,
       [
         postId,
@@ -173,6 +178,26 @@ class PostReactionsRepository {
 
     const firstRow =
       rows[0];
+
+    if (firstRow.reaction_created) {
+      const { rows: [post] } = await client.query(`
+        SELECT p.user_id FROM explore.posts p
+        JOIN users.profiles profile ON profile.user_id=p.user_id AND profile.deleted_at IS NULL
+        WHERE p.id=$1 AND p.deleted_at IS NULL AND p.user_id<>$2
+        AND NOT EXISTS (SELECT 1 FROM users.blocked_users b WHERE
+          (b.user_id=p.user_id AND b.blocked_user_id=$2) OR
+          (b.user_id=$2 AND b.blocked_user_id=p.user_id))
+      `, [postId, userId]);
+      if (post) await Notifications.createInTransaction(client, {
+        userId: post.user_id,
+        actorId: userId,
+        eventKey: `post-reaction:${firstRow.id}:received`,
+        type: 'POST_REACTION_RECEIVED',
+        title: 'New post reaction',
+        body: 'Someone reacted to your post.',
+        target: { type: 'POST', id: postId },
+      });
+    }
 
     return {
       reaction: {
@@ -206,6 +231,7 @@ class PostReactionsRepository {
           }),
         ),
     };
+    });
   }
 
 
