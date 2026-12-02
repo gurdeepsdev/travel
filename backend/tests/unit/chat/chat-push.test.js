@@ -44,6 +44,16 @@ test("revoked or muted recipients are suppressed at dispatch", async () => {
     [1, "SUPPRESSED"],
   );
 });
+test('eligible chat delivery hydrates sender and uses actual group identity for navigation',async()=>{
+  const sender='11111111-1111-4111-8111-111111111111',group='22222222-2222-4222-8222-222222222222';
+  query.mockResolvedValueOnce({rows:[row]})
+    .mockResolvedValueOnce({rows:[{actor_id:sender}]})
+    .mockResolvedValueOnce({rows:[{user_id:sender,username:'sender',display_name:'Sender',photo_id:null}]})
+    .mockResolvedValueOnce({rows:[{id:row.conversation_id,group_id:group,community_id:null}]})
+    .mockResolvedValue({rows:[]});
+  const send=jest.fn();await processChatPush(send);
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({actor_id:sender,actor:{userId:sender,username:'sender',displayName:'Sender',profilePhoto:null},navigation:{deepLink:`https://artictern.com/group/${group}`,screen:'GROUP',params:{conversationId:row.conversation_id,groupId:group}}}));
+});
 test("temporary delivery failures reserve retry with no secret logging", async () => {
   query
     .mockResolvedValueOnce({ rows: [row] })

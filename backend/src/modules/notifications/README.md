@@ -19,6 +19,44 @@ Preference body: `{ "preferences": [{ "category": "EXPLORE", "push": false }] }`
 
 Notification shape: `{ id, type, category, priority, actorId, title, body, target: { type, id }, readAt, createdAt }`. Timestamps are UTC date-times. Pagination is descending by `(created_at,id)` and preserves microseconds in the cursor. Hidden delivery flags, event deduplication keys and recipient IDs are not exposed. No public notification creation endpoint exists.
 
+## Navigation and actor details
+
+Create/list/read responses and realtime `notification.created` add `actor`, `deepLink` and `navigation` without changing existing fields, pagination, unread counts or delivery preferences. Profiles are batch-loaded at read/dispatch time, so username changes produce current profile links without a backfill or schema migration.
+
+```json
+{
+  "actorId": "<inviting-user-uuid>",
+  "actor": {"userId":"<inviting-user-uuid>","username":"sparsh","displayName":"Sparsh","profilePhoto":null},
+  "deepLink": "https://artictern.com/group/<group-uuid>",
+  "navigation": {
+    "deepLink":"https://artictern.com/group/<group-uuid>",
+    "screen":"GROUP_INVITATIONS",
+    "params":{"groupId":"<group-uuid>","invitationId":"<invitation-uuid>"}
+  }
+}
+```
+
+`actor` is null for system/missing/deleted/inactive/blocked actors; `actorId` stays unchanged. Only user ID, username, display name and eligible public image metadata are exposed. `profilePhoto` is null when unavailable/private/deleted/non-image; otherwise `{assetId,url,mimeType}`. Resolve relative photo URLs against the API origin, not the website. No phone, email, session, token or storage credentials are exposed.
+
+| Target | HTTPS route | Screen and IDs |
+| --- | --- | --- |
+| USER | `https://artictern.com/u/<current-username>` | USER_PROFILE: userId, username |
+| POST | `https://artictern.com/post/<postId>` | POST: postId |
+| ITINERARY | `https://artictern.com/itinerary/<itineraryId>` | ITINERARY: itineraryId |
+| COMMUNITY | `https://artictern.com/community/<communityId>` | COMMUNITY: communityId |
+| GROUP | `https://artictern.com/group/<groupId>` | GROUP: groupId |
+| Group invitation | `https://artictern.com/group/<groupId>` | GROUP_INVITATIONS: groupId, invitationId |
+| Direct conversation | `https://artictern.com/chat/<conversationId>` | CHAT: conversationId |
+| Group/community conversation | Actual `/group/<groupId>` or `/community/<communityId>` | GROUP/COMMUNITY: conversationId plus groupId/communityId |
+
+The group invitation URL is the agreed temporary link, not an invented permanent pending-page path. Frontend must prioritize `navigation.screen=GROUP_INVITATIONS` and fetch `/users/me/group-invitations` to find the invitation before showing actions. Do not open member-only group detail for a pending invitee. Refresh state on tap because membership/invitation status can change. A final dedicated invitation URL can replace this contract later.
+
+USER targets with no available username and COMMENT/EXPENSE/PLACE/DOCUMENT/SUPPORT targets without an agreed route use `deepLink:null`, `screen:NOTIFICATIONS` and retain their typed resource ID in params. No nonexistent URL is invented; frontend should open its notification list fallback. This does not enable their pending business producers. The requested `GET /api/v1/posts/{postId}` single-post route is not currently registered in the posts router; post-detail retrieval needs separate implementation before a cold-start shared post can reliably load by ID. This change does not add that endpoint.
+
+Generic and chat FCM payloads preserve existing IDs and add string-only `deepLink` (when available), `navigationScreen`, typed params, `actorId`, `actorUsername` and `actorDisplayName` (when available). Actor photos stay in API/realtime payloads to keep pushes small; fetch fresh authorized data on tap. Push text remains privacy-safe and unchanged. Frontend must wait for login/navigation readiness on cold start, deduplicate notification/message/event IDs, recheck access, handle deleted/private targets, mark the correct notification read and refresh unread totals.
+
+Cloud Run relay changes are backward-compatible with older payloads: optional metadata is bounded and allowlisted, with only approved HTTPS website paths accepted. When releasing later, update the relay **before** the backend so the deployed relay forwards navigation data. No deployment or push-flag change is part of this implementation. Website share URL generation, `.well-known` files, store fallbacks and mobile OS link verification are outside this backend change; actual signing fingerprints, Apple Team ID and website hosting work are still required.
+
 Server producers must call `NotificationRepository.createInTransaction(client, input)` inside the business transaction. `input` contains `userId`, optional `actorId`, stable `eventKey`, registered `type`, `title`, `body`, and a structured `target`. Generate the key from the persisted business event, not a new random value on each retry. One event per recipient is enforced by the database; self-actions and inactive recipients are suppressed. Never put credentials or private content in notification text. Domain producers must authorize recipients and targets before creating an event; clients must recheck target access through the destination API when navigating.
 
 Connection requests now produce `CONNECTION_REQUEST_RECEIVED` for the receiver on creation and `CONNECTION_REQUEST_ACCEPTED` for the original sender on first acceptance. Both use category `CONNECTIONS`, target `{type:"USER",id:actorId}`, and stable request-ID event keys. Notification records and outbox jobs commit atomically with the connection action. Retries, rejection and cancellation do not generate extra notifications. Existing connection responses are unchanged. Delivery respects CONNECTIONS preferences and the existing generic push flag; no historical requests are backfilled. No new migration is required beyond 093/094.

@@ -2,6 +2,7 @@ import Database from '../database/database-manager.js';
 import logger from '../core/logger/logger.js';
 import { emitUserEvent } from './realtime-server.js';
 import { mapNotification } from '../modules/notifications/notification.repository.js';
+import { hydrateNotifications } from '../modules/notifications/notification-presentation.js';
 let timer,busy=false;
 
 export async function processNotificationOutbox(emit=emitUserEvent) {
@@ -18,7 +19,7 @@ export async function processNotificationOutbox(emit=emitUserEvent) {
             const payload={eventId:String(row.id),...row.payload};
             if(row.event_type==='notification.created') {
               const {rows:[notification]}=await client.query('SELECT * FROM notification.notifications WHERE id=$1 AND user_id=$2 AND in_app',[row.notification_id,row.user_id]);
-              if(notification)await emit(row.user_id,row.event_type,{...payload,notification:mapNotification(notification)});
+              if(notification)await emit(row.user_id,row.event_type,{...payload,notification:mapNotification((await hydrateNotifications(client,[notification]))[0])});
             } else await emit(row.user_id,row.event_type,payload);
           }
           await client.query('UPDATE notification.event_outbox SET completed_at=clock_timestamp(),attempts=attempts+1 WHERE id=$1',[row.id]);

@@ -30,7 +30,7 @@ test('HTTP v1 uses the configured project, private credential file and safe navi
   expect(Auth).toHaveBeenCalledWith({keyFile:'/private/firebase.json',scopes:['https://www.googleapis.com/auth/firebase.messaging']});
   const [url,payload,config]=http.post.mock.calls[0];
   expect(url).toBe('https://fcm.googleapis.com/v1/projects/artictern-7a286/messages:send');
-  expect(payload.message.data).toEqual({notificationId:row.notification_id,type:row.type,targetType:'POST',targetId:row.target.id});
+  expect(payload.message.data).toEqual({notificationId:row.notification_id,type:row.type,targetType:'POST',targetId:row.target.id,deepLink:`https://artictern.com/post/${row.target.id}`,navigationScreen:'POST',postId:row.target.id});
   expect(payload.message.notification).toEqual({title:'Artictern',body:'Open Artictern to view your update.'});
   expect(config).toMatchObject({timeout:5000,maxRedirects:0,headers:{Authorization:'Bearer private-oauth-token'}});
 });

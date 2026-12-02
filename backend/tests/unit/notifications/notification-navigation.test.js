@@ -1,0 +1,26 @@
+import {notificationNavigation,notificationPushMetadata} from '../../../src/modules/notifications/notification-navigation.js';
+const id='11111111-1111-4111-8111-111111111111';
+const row=(type,event='POST_REACTION_RECEIVED')=>({type:event,target:{type,id}});
+test.each([['POST','post','POST','postId'],['ITINERARY','itinerary','ITINERARY','itineraryId'],['COMMUNITY','community','COMMUNITY','communityId'],['GROUP','group','GROUP','groupId'],['CONVERSATION','chat','CHAT','conversationId']])('%s uses canonical HTTPS navigation', (type,path,screen,key)=>{
+  expect(notificationNavigation(row(type))).toEqual({deepLink:`https://artictern.com/${path}/${id}`,screen,params:{[key]:id}});
+});
+test('profile links encode current username and retain stable user ID',()=>{
+  expect(notificationNavigation(row('USER'),{username:'name /?#'})).toEqual({deepLink:'https://artictern.com/u/name%20%2F%3F%23',screen:'USER_PROFILE',params:{userId:id,username:'name /?#'}});
+  expect(notificationNavigation(row('USER'))).toEqual({deepLink:null,screen:'NOTIFICATIONS',params:{userId:id}});
+});
+test('group invitation targets pending invitations, not member-only detail',()=>{
+  expect(notificationNavigation({...row('GROUP','GROUP_INVITATION_RECEIVED'),event_key:`group-invitation:${id}:received`})).toEqual({deepLink:`https://artictern.com/group/${id}`,screen:'GROUP_INVITATIONS',params:{groupId:id,invitationId:id}});
+});
+test('chat uses actual group/community IDs rather than conversation UUID as group ID',()=>{
+  expect(notificationNavigation(row('CONVERSATION'),null,{group_id:'group'})).toMatchObject({deepLink:'https://artictern.com/group/group',params:{conversationId:id,groupId:'group'}});
+  expect(notificationNavigation(row('CONVERSATION'),null,{community_id:'community'})).toMatchObject({deepLink:'https://artictern.com/community/community',params:{communityId:'community'}});
+});
+test.each(['COMMENT','EXPENSE','PLACE','DOCUMENT','SUPPORT'])('%s without an approved URL retains ID and safe fallback',type=>{
+  expect(notificationNavigation(row(type))).toMatchObject({deepLink:null,screen:'NOTIFICATIONS'});
+  expect(Object.values(notificationNavigation(row(type)).params)).toEqual([id]);
+});
+test('push metadata is string-only, bounded and excludes private actor fields',()=>{
+  const data=notificationPushMetadata({...row('POST'),actor_id:id,actor:{username:'tester',displayName:'Test User',email:'private',token:'secret',profilePhoto:{url:'private'}}});
+  expect(data).toEqual({deepLink:`https://artictern.com/post/${id}`,navigationScreen:'POST',postId:id,actorId:id,actorUsername:'tester',actorDisplayName:'Test User'});
+  expect(Object.values(data).every(v=>typeof v==='string')).toBe(true);
+});

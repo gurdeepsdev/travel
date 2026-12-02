@@ -21,6 +21,6 @@ export const notificationInput = z.object({
   userId: z.string().uuid(), actorId: z.string().uuid().nullable().optional(),
   eventKey: z.string().trim().min(1).max(200), type: z.enum(Object.keys(notificationTypes)),
   title: z.string().trim().min(1).max(120), body: z.string().trim().min(1).max(500),
-  target: z.object({ type: z.enum(['USER','POST','COMMENT','CONVERSATION','GROUP','ITINERARY','EXPENSE','PLACE','DOCUMENT','SUPPORT']),
+  target: z.object({ type: z.enum(['USER','POST','COMMENT','CONVERSATION','GROUP','ITINERARY','COMMUNITY','EXPENSE','PLACE','DOCUMENT','SUPPORT']),
     id: z.string().uuid() }).strict(),
 }).strict();

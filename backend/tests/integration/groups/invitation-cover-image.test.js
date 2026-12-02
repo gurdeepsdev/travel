@@ -56,6 +56,7 @@ const image=()=>({assetId,url:`/api/v1/media/assets/${assetId}/content`,mimeType
     const chatMigration=readFileSync(new URL('../../../src/database/migrations/077_chat_inbox_notifications.sql',import.meta.url),'utf8');
     await pool.query(chatMigration.slice(chatMigration.indexOf('CREATE TABLE chat.push_devices ('),chatMigration.indexOf('CREATE TABLE chat.push_outbox (')));
     for(const file of ['093_notification_foundation.sql','094_notification_push_delivery.sql'])await pool.query(readFileSync(new URL('../../../src/database/migrations/'+file,import.meta.url),'utf8'));
+    await pool.query('ALTER TABLE users.profiles ADD COLUMN display_name text, ADD COLUMN profile_photo_asset_id uuid; ALTER TABLE media.assets ADD COLUMN storage_provider text, ADD COLUMN storage_key text');
   },30000);
   afterAll(async()=>{await pool?.end();if(directory){try{execFileSync('pg_ctl',['-D',`${directory}/data`,'-m','fast','-w','stop'],{stdio:'pipe'});}finally{rmSync(directory,{recursive:true,force:true});}}});
   beforeEach(async()=>{
@@ -63,9 +64,9 @@ const image=()=>({assetId,url:`/api/v1/media/assets/${assetId}/content`,mimeType
     await pool.query('TRUNCATE auth.users,users.profiles,users.connections,users.blocked_users,media.assets,groups.groups,groups.group_members,groups.group_invitations,itinerary.itineraries,trip.trips,trip.trip_participants CASCADE');
     notice.mockClear();owner=randomUUID();receiver=randomUUID();groupId=randomUUID();assetId=randomUUID();
     await pool.query("INSERT INTO auth.users VALUES($1,'ACTIVE'),($2,'ACTIVE');",[owner,receiver]);
-    await pool.query('INSERT INTO users.profiles VALUES($1,$3,NULL),($2,$4,NULL)',[owner,receiver,'owner','receiver']);
+    await pool.query('INSERT INTO users.profiles(user_id,username) VALUES($1,$3),($2,$4)',[owner,receiver,'owner','receiver']);
     await pool.query('INSERT INTO users.connections(user_low_id,user_high_id) VALUES(LEAST($1::uuid,$2::uuid),GREATEST($1::uuid,$2::uuid))',[owner,receiver]);
-    await pool.query("INSERT INTO media.assets VALUES($1,'image/jpeg',true,NULL)",[assetId]);
+    await pool.query("INSERT INTO media.assets(id,mime_type,is_public) VALUES($1,'image/jpeg',true)",[assetId]);
     await pool.query("INSERT INTO groups.groups VALUES($1,$2,'Test group','ACTIVE',NULL,NULL,$3)",[groupId,owner,assetId]);
     await pool.query("INSERT INTO groups.group_members(group_id,user_id,status,role) VALUES($1,$2,'ACTIVE','ADMIN')",[groupId,owner]);
   });
@@ -77,6 +78,11 @@ const image=()=>({assetId,url:`/api/v1/media/assets/${assetId}/content`,mimeType
     const rows=(await pool.query('SELECT * FROM notification.notifications')).rows;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({user_id:receiver,actor_id:owner,type:'GROUP_INVITATION_RECEIVED',category:'GROUPS',event_key:`group-invitation:${id}:received`,target:{type:'GROUP',id:groupId},in_app:true,push:true});
+    const {default:notifications}=await import('../../../src/modules/notifications/notification.repository.js');
+    expect((await notifications.list(receiver,{limit:20})).notifications[0]).toMatchObject({
+      actor:{userId:owner,username:'owner'},deepLink:`https://artictern.com/group/${groupId}`,
+      navigation:{screen:'GROUP_INVITATIONS',params:{groupId,invitationId:id}},
+    });
     expect((await pool.query('SELECT * FROM notification.event_outbox')).rows).toHaveLength(1);
   });
   test('notification failure rolls back the invitation',async()=>{
@@ -148,7 +154,7 @@ const image=()=>({assetId,url:`/api/v1/media/assets/${assetId}/content`,mimeType
   });
   test('returns current group image rather than an invitation-time snapshot',async()=>{
     const id=(await create()).body.data.invitation.id;
-    assetId=randomUUID();await pool.query("INSERT INTO media.assets VALUES($1,'image/jpeg',true,NULL)",[assetId]);
+    assetId=randomUUID();await pool.query("INSERT INTO media.assets(id,mime_type,is_public) VALUES($1,'image/jpeg',true)",[assetId]);
     await pool.query('UPDATE groups.groups SET cover_asset_id=$1',[assetId]);
     expect((await list()).body.data.invitations[0].coverImage).toEqual(image());
     expect((await respond(id,'ACCEPTED')).body.data.invitation.coverImage).toEqual(image());
