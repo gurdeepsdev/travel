@@ -5,11 +5,13 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { userInfo } from "node:os";
 import { randomUUID } from "node:crypto";
 
-let directory,pool,owner,member,other,iconId,failEvents=false;
+let directory,pool,owner,member,other,iconId,failEvents=false,failNotifications=false;
 const db={query:(...args)=>pool.query(...args),transaction:async fn=>{
   const c=await pool.connect();
   try{await c.query("BEGIN");const result=await fn({query:(sql,args)=>{
-    if(failEvents&&sql.includes("INSERT INTO chat.event_outbox"))throw Error("outbox unavailable");return c.query(sql,args);
+    if(failEvents&&sql.includes("INSERT INTO chat.event_outbox"))throw Error("outbox unavailable");
+    if(failNotifications&&sql.includes('INSERT INTO notification.event_outbox'))throw Error('notification outbox unavailable');
+    return c.query(sql,args);
   }});await c.query("COMMIT");return result;}catch(e){await c.query("ROLLBACK");throw e;}finally{c.release();}
 }};
 jest.unstable_mockModule("../../../src/database/database-manager.js",()=>({default:db}));
@@ -48,10 +50,12 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     for(const sql of source.match(/ALTER TABLE ONLY community\.[\s\S]*?;\n/g)??[])await pool.query(sql);
     await pool.query('ALTER TABLE chat.chat_messages ALTER COLUMN message_content TYPE VARCHAR(512)');
     for(const name of ["076_chat_message_lifecycle.sql","077_chat_inbox_notifications.sql","078_chat_event_replay.sql","079_chat_conversation_event_sequence.sql","086_community_management.sql","091_community_invitations.sql","092_community_message_length.sql"])await pool.query(migration(name));
+    await pool.query('ALTER TABLE media.assets ADD COLUMN storage_provider text, ADD COLUMN storage_key text; ALTER TABLE auth.sessions ADD COLUMN user_id uuid, ADD COLUMN expires_at timestamp');
+    for(const name of ['093_notification_foundation.sql','094_notification_push_delivery.sql'])await pool.query(migration(name));
   },30000);
   afterAll(async()=>{await pool?.end();if(directory){try{execFileSync("pg_ctl",["-D",`${directory}/data`,"-m","fast","-w","stop"],{stdio:"pipe"});}finally{rmSync(directory,{recursive:true,force:true});}}});
   beforeEach(async()=>{
-    failEvents=false;
+    failEvents=false;failNotifications=false;delete process.env.NOTIFICATION_PUSH_ENABLED;
     await pool.query("TRUNCATE community.communities,chat.conversations,auth.users,media.assets CASCADE");
     [owner,member,other]=[randomUUID(),randomUUID(),randomUUID()];
     for(const id of [owner,member,other]){
@@ -59,6 +63,72 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
       await pool.query("INSERT INTO users.profiles(user_id,username,display_name) VALUES($1,$2,$2)",[id,id]);
     }
     iconId=(await pool.query("INSERT INTO media.assets(uploaded_by,is_public,processing_status,mime_type) VALUES($1,true,'READY','image/png') RETURNING id",[owner])).rows[0].id;
+  });
+  afterEach(()=>{delete process.env.NOTIFICATION_PUSH_ENABLED;failNotifications=false;});
+  test('new community invitation notifies recipient once with current actor and invitation navigation',async()=>{
+    const c=await create('APPROVAL');
+    const first=await communities.invite(owner,c.id,member);await communities.invite(owner,c.id,member);
+    const {default:notifications}=await import('../../../src/modules/notifications/notification.repository.js');
+    const listed=(await notifications.list(member,{limit:20})).notifications;
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({type:'COMMUNITY_INVITATION_RECEIVED',category:'GROUPS',actorId:owner,
+      actor:{userId:owner,username:owner},target:{type:'COMMUNITY',id:c.id},
+      deepLink:`https://artictern.com/community/${c.id}`,navigation:{screen:'COMMUNITY_INVITATIONS',params:{communityId:c.id,invitationId:first.invitation.id}}});
+    expect((await notifications.unread(member)).unreadCount).toBe(1);
+    expect((await notifications.list(owner,{limit:20})).notifications).toHaveLength(0);
+    expect((await pool.query('SELECT * FROM notification.event_outbox')).rows).toHaveLength(1);
+    expect(await chat.access(pool,c.conversationId,member)).toBeNull();
+    await communities.respondInvitation(member,c.id,first.invitation.id,'ACCEPTED');
+    await communities.respondInvitation(member,c.id,first.invitation.id,'ACCEPTED');
+    expect((await notifications.list(member,{limit:20})).notifications).toHaveLength(1);
+  });
+  test('concurrent admin invitations create one request and one notification',async()=>{
+    const c=await create();
+    const results=await Promise.all(Array.from({length:5},()=>communities.invite(owner,c.id,member)));
+    expect(results.filter(r=>r.updated)).toHaveLength(1);
+    for(const table of ['community.community_member_request','notification.notifications','notification.event_outbox'])expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(1);
+  });
+  test('notification failure rolls back invitation and permits clean retry',async()=>{
+    const c=await create();failNotifications=true;
+    await expect(communities.invite(owner,c.id,member)).rejects.toThrow('notification outbox unavailable');
+    for(const table of ['community.community_member_request','notification.notifications','notification.event_outbox','notification.push_outbox'])expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(0);
+    failNotifications=false;expect((await communities.invite(owner,c.id,member)).updated).toBe(true);
+  });
+  test('unauthorized, self, blocked, inactive and banned invitations create no notifications',async()=>{
+    const c=await create();
+    await expect(communities.invite(other,c.id,member)).rejects.toMatchObject({statusCode:404});
+    await expect(communities.invite(owner,c.id,owner)).rejects.toMatchObject({statusCode:422});
+    await pool.query('INSERT INTO users.blocked_users VALUES($1,$2)',[member,owner]);
+    await expect(communities.invite(owner,c.id,member)).rejects.toMatchObject({statusCode:404});
+    await pool.query('DELETE FROM users.blocked_users');
+    await pool.query("UPDATE auth.users SET status='INACTIVE' WHERE id=$1",[member]);
+    await expect(communities.invite(owner,c.id,member)).rejects.toMatchObject({statusCode:404});
+    await pool.query("UPDATE auth.users SET status='ACTIVE' WHERE id=$1",[member]);
+    await communities.memberAction(owner,c.id,member,'ban');
+    await expect(communities.invite(owner,c.id,member)).rejects.toMatchObject({statusCode:409});
+    for(const table of ['notification.notifications','notification.event_outbox','notification.push_outbox'])expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(0);
+  });
+  test('GROUPS preferences suppress inbox and push without changing invitation behavior',async()=>{
+    const c=await create();process.env.NOTIFICATION_PUSH_ENABLED='true';
+    await pool.query("INSERT INTO notification.preferences(user_id,category,in_app,push) VALUES($1,'GROUPS',false,false)",[member]);
+    expect((await communities.invite(owner,c.id,member)).updated).toBe(true);
+    expect((await pool.query('SELECT in_app,push FROM notification.notifications')).rows).toEqual([{in_app:false,push:false}]);
+    for(const table of ['notification.event_outbox','notification.push_outbox'])expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(0);
+  });
+  test.each(['true','false'])('community invitation push queue respects enabled=%s and retries',async flag=>{
+    const c=await create();process.env.NOTIFICATION_PUSH_ENABLED=flag;
+    const session=randomUUID();await pool.query("INSERT INTO auth.sessions(id,user_id,expires_at) VALUES($1,$2,now()+interval '1 day')",[session,member]);
+    await pool.query("INSERT INTO chat.push_devices(id,user_id,session_id,platform,token,token_hash) VALUES($1,$2,$3,'android','community-test-token','community-test-hash')",[randomUUID(),member,session]);
+    await communities.invite(owner,c.id,member);await communities.invite(owner,c.id,member);
+    expect((await pool.query('SELECT * FROM notification.push_outbox')).rows).toHaveLength(flag==='true'?1:0);
+  });
+  test('decline/cancel do not notify; a new invitation after resolution gets its own identity',async()=>{
+    const c=await create();const first=await communities.invite(owner,c.id,member);
+    await communities.respondInvitation(member,c.id,first.invitation.id,'DECLINED');
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(1);
+    const second=await communities.invite(owner,c.id,member);expect(second.invitation.id).not.toBe(first.invitation.id);
+    await communities.respondInvitation(owner,c.id,second.invitation.id,'CANCELLED',true);
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(2);
   });
   test.each(["OPEN","APPROVAL"])("create %s community is atomic with admin membership and conversation",async mode=>{
     const c=await create(mode);expect(c).toMatchObject({viewerRole:"ADMIN",memberCount:1,joinType:mode});expect(c.conversationId).toBeTruthy();
@@ -102,7 +172,7 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
   });
   test("share URLs are consistent in creation, details and both lists without bypassing membership",async()=>{
     const c=await create("APPROVAL");
-    const expected=`${(process.env.PUBLIC_WEB_URL??"https://artictern.com").trim().replace(/\/+$/,"")}/c/${c.id}`;
+    const expected=`${(process.env.PUBLIC_WEB_URL??"https://artictern.com").trim().replace(/\/+$/,"")}/community/${c.id}`;
     expect(c.shareUrl).toBe(expected);
     expect((await communities.get(member,c.id)).community).toMatchObject({shareUrl:expected,conversationId:null,viewerRole:null});
     expect((await communities.list(member,{limit:10})).communities[0].shareUrl).toBe(expected);

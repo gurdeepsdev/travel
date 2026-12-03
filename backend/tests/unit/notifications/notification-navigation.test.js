@@ -11,6 +11,11 @@ test('profile links encode current username and retain stable user ID',()=>{
 test('group invitation targets pending invitations, not member-only detail',()=>{
   expect(notificationNavigation({...row('GROUP','GROUP_INVITATION_RECEIVED'),event_key:`group-invitation:${id}:received`})).toEqual({deepLink:`https://artictern.com/group/${id}`,screen:'GROUP_INVITATIONS',params:{groupId:id,invitationId:id}});
 });
+test('community invitation routes to recipient invitations with community and invitation IDs',()=>{
+  const n={...row('COMMUNITY','COMMUNITY_INVITATION_RECEIVED'),event_key:`community-invitation:${id}:received`};
+  expect(notificationNavigation(n)).toEqual({deepLink:`https://artictern.com/community/${id}`,screen:'COMMUNITY_INVITATIONS',params:{communityId:id,invitationId:id}});
+  expect(notificationPushMetadata(n)).toEqual({deepLink:`https://artictern.com/community/${id}`,navigationScreen:'COMMUNITY_INVITATIONS',communityId:id,invitationId:id});
+});
 test('chat uses actual group/community IDs rather than conversation UUID as group ID',()=>{
   expect(notificationNavigation(row('CONVERSATION'),null,{group_id:'group'})).toMatchObject({deepLink:'https://artictern.com/group/group',params:{conversationId:id,groupId:'group'}});
   expect(notificationNavigation(row('CONVERSATION'),null,{community_id:'community'})).toMatchObject({deepLink:'https://artictern.com/community/community',params:{communityId:'community'}});

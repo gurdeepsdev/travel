@@ -44,6 +44,7 @@ Create/list/read responses and realtime `notification.created` add `actor`, `dee
 | POST | `https://artictern.com/post/<postId>` | POST: postId |
 | ITINERARY | `https://artictern.com/itinerary/<itineraryId>` | ITINERARY: itineraryId |
 | COMMUNITY | `https://artictern.com/community/<communityId>` | COMMUNITY: communityId |
+| Community invitation | `https://artictern.com/community/<communityId>` | COMMUNITY_INVITATIONS: communityId, invitationId |
 | GROUP | `https://artictern.com/group/<groupId>` | GROUP: groupId |
 | Group invitation | `https://artictern.com/group/<groupId>` | GROUP_INVITATIONS: groupId, invitationId |
 | Direct conversation | `https://artictern.com/chat/<conversationId>` | CHAT: conversationId |
@@ -66,6 +67,8 @@ New group invitations produce `GROUP_INVITATION_RECEIVED` for the invitee, with 
 New post reactions produce `POST_REACTION_RECEIVED` for the post owner, with the reacting user as `actorId`, category `EXPLORE`, and target `{type:"POST",id:postId}`. The existing reaction mutation and summary response are unchanged. Notification creation shares the reaction transaction and uses a stable reaction-row ID key. Repeated PUTs and changing reaction type do not send additional notifications; removal does not notify. Removing and adding a reaction creates a new reaction identity and may notify again. Existing reactions are not backfilled on update. Self-reactions, blocked relationships, deleted owner profiles and inactive recipients do not notify. EXPLORE preferences and the existing generic push flag apply. On tap, fetch the post through the authorized post API and handle unavailable/deleted/private posts gracefully. No new migration is required.
 
 The remaining registered general notification domain triggers remain unconnected. Custom document reminders remain disabled pending requirements. Mandatory app-update UI is not an inbox or push event and is disabled here. Place-photo verification events are push-only and never appear in the in-app inbox.
+
+New community invitations produce `COMMUNITY_INVITATION_RECEIVED`, category `GROUPS`, priority HIGH, for the recipient in the existing invitation transaction. Actor is the inviting admin; target is COMMUNITY. Pending retries and invitation decisions do not duplicate notifications; new invitations after a resolved one have a new stable identity. GROUPS preferences and the generic push flag are unchanged. This adds the 27th registered type without a new preference category or schema migration. Navigation uses `/community/<communityId>` with `COMMUNITY_INVITATIONS`, communityId and invitationId, so a pending invitee is routed to their invitation list rather than member-only chat. Fetch current invitation state before actions; no historical invitations are backfilled.
 
 Realtime uses the existing authenticated Socket.IO user rooms:
 
