@@ -17,6 +17,11 @@ export function notificationNavigation(row, targetUser = null, conversation = nu
     params.itineraryId = id; screen = 'ITINERARY'; deepLink = link('itinerary', id);
   } else if (type === 'COMMUNITY') {
     params.communityId = id; screen = 'COMMUNITY'; deepLink = link('community', id);
+    if (row.type === 'COMMUNITY_INVITATION_RECEIVED') {
+      screen = 'COMMUNITY_INVITATIONS';
+      const invitationId = /^community-invitation:([0-9a-f-]{36}):received$/i.exec(row.event_key ?? '')?.[1];
+      if (invitationId) params.invitationId = invitationId;
+    }
   } else if (type === 'GROUP') {
     params.groupId = id; screen = 'GROUP'; deepLink = link('group', id);
     if (row.type === 'GROUP_INVITATION_RECEIVED') {

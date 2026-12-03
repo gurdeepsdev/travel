@@ -596,7 +596,7 @@ paths:
       tags: [Communities]
       summary: Create a community and its chat
       operationId: createCommunity
-      description: Returns data.community including shareUrl (PUBLIC_WEB_URL/c/{communityId}, default https://artictern.com/c/{communityId}). Sharing does not bypass authentication, bans or joining rules. Frontend/web must handle the share URL.
+      description: Returns data.community including shareUrl (PUBLIC_WEB_URL/community/{communityId}, default https://artictern.com/community/{communityId}). Sharing does not bypass authentication, bans or joining rules. Frontend/web must handle the share URL.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -625,7 +625,7 @@ paths:
     get:
       tags: [Communities]
       summary: Discover communities
-      description: Suggests non-deleted communities where the caller is not an active member or admin. Joined communities appear in GET /users/me/communities. Pending approval requests remain discoverable until accepted. Banned communities are excluded; search and cursor pagination apply after membership filtering. Each data.communities item includes shareUrl, using PUBLIC_WEB_URL/c/{communityId} (default https://artictern.com/c/{communityId}). Suggestions return unreadCount=0, lastMessage=null and lastUnreadMessage=null; non-members cannot access message previews.
+      description: Suggests non-deleted communities where the caller is not an active member or admin. Joined communities appear in GET /users/me/communities. Pending approval requests remain discoverable until accepted. Banned communities are excluded; search and cursor pagination apply after membership filtering. Each data.communities item includes shareUrl, using PUBLIC_WEB_URL/community/{communityId} (default https://artictern.com/community/{communityId}). Suggestions return unreadCount=0, lastMessage=null and lastUnreadMessage=null; non-members cannot access message previews.
       operationId: listCommunities
       security: [{ bearerAuth: [] }]
       parameters: [{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":50,"default":20}},{"name":"cursor","in":"query","schema":{"type":"string"}},{"name":"search","in":"query","schema":{"type":"string","maxLength":100}}]
@@ -640,7 +640,7 @@ paths:
     post:
       tags: ["Communities"]
       summary: "Invite a user (active admins only)"
-      description: "Returns an existing pending invitation or creates one. Recipient is not joined until explicit acceptance. Banned, blocked, inactive and existing members cannot be invited. Does not send email or push notifications."
+      description: "Returns an existing pending invitation or creates one. Recipient is not joined until explicit acceptance. Banned, blocked, inactive and existing members cannot be invited. New invitations atomically create one COMMUNITY_INVITATION_RECEIVED notification for the recipient, category GROUPS, with COMMUNITY target, inviting actor details, /community/{communityId} deep link and COMMUNITY_INVITATIONS navigation containing communityId and invitationId. Existing pending retries and invitation decisions do not send duplicates. GROUPS preferences and the existing generic push flag apply. Email is not sent; responses and joining rules stay unchanged."
       operationId: "inviteCommunityUser"
       security: [{"bearerAuth":[]}]
       parameters: [{"name":"communityId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}]
@@ -685,7 +685,7 @@ paths:
     get:
       tags: [Communities]
       summary: List my active communities
-      description: Returns active memberships ordered by latest visible message time descending, falling back to community creation time for empty chats, with community ID as the tie-breaker. Cursor pagination uses the same ordering. Each data.communities item includes shareUrl, using PUBLIC_WEB_URL/c/{communityId} (default https://artictern.com/c/{communityId}), unreadCount (integer), lastMessage and lastUnreadMessage (object or null). Message previews contain id, senderId, type, text (nullable), deleted and createdAt (UTC date-time). Unread counts include attachment and SYSTEM messages, excluding own, hidden, deleted and read messages. lastUnreadMessage is the latest unread message or null. lastMessage is the latest visible message, including a deleted placeholder. Refresh the first page on chat.updated and after reconnect; do not reuse an old pagination cursor for refresh.
+      description: Returns active memberships ordered by latest visible message time descending, falling back to community creation time for empty chats, with community ID as the tie-breaker. Cursor pagination uses the same ordering. Each data.communities item includes shareUrl, using PUBLIC_WEB_URL/community/{communityId} (default https://artictern.com/community/{communityId}), unreadCount (integer), lastMessage and lastUnreadMessage (object or null). Message previews contain id, senderId, type, text (nullable), deleted and createdAt (UTC date-time). Unread counts include attachment and SYSTEM messages, excluding own, hidden, deleted and read messages. lastUnreadMessage is the latest unread message or null. lastMessage is the latest visible message, including a deleted placeholder. Refresh the first page on chat.updated and after reconnect; do not reuse an old pagination cursor for refresh.
       operationId: listMyCommunities
       security: [{ bearerAuth: [] }]
       parameters: [{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":50,"default":20}},{"name":"cursor","in":"query","schema":{"type":"string"}},{"name":"search","in":"query","schema":{"type":"string","maxLength":100}}]
@@ -700,7 +700,7 @@ paths:
     get:
       tags: [Communities]
       summary: Get community details
-      description: Returns data.community including shareUrl, using PUBLIC_WEB_URL/c/{communityId} (default https://artictern.com/c/{communityId}). Authentication, bans and joining rules remain unchanged; this is not an invitation token.
+      description: Returns data.community including shareUrl, using PUBLIC_WEB_URL/community/{communityId} (default https://artictern.com/community/{communityId}). Authentication, bans and joining rules remain unchanged; this is not an invitation token.
       operationId: getCommunity
       security: [{ bearerAuth: [] }]
       parameters: [{"name":"communityId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}]
@@ -8626,7 +8626,7 @@ components:
           required: [deepLink, screen, params]
           properties:
             deepLink: { type: string, format: uri, nullable: true }
-            screen: { type: string, enum: [USER_PROFILE, POST, ITINERARY, COMMUNITY, GROUP, GROUP_INVITATIONS, CHAT, NOTIFICATIONS] }
+            screen: { type: string, enum: [USER_PROFILE, POST, ITINERARY, COMMUNITY, GROUP, GROUP_INVITATIONS, COMMUNITY_INVITATIONS, CHAT, NOTIFICATIONS] }
             params:
               type: object
               additionalProperties: { type: string }

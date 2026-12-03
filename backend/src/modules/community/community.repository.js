@@ -3,6 +3,7 @@ import AppError from '../../core/errors/app-error.js';
 import { decodeCursor, encodeCursor } from '../../shared/utils/cursor.js';
 import { buildCommunityShareUrl } from './community-share-url.util.js';
 import { publishCommunityNotice } from './community-chat-notices.service.js';
+import Notifications from '../notifications/notification.repository.js';
 
 const fail = (code, message, statusCode = 404) => { throw new AppError({ code: `COMMUNITY.${code}`, message, statusCode }); };
 const one = async (client, sql, params = []) => (await client.query(sql, params)).rows[0];
@@ -84,6 +85,12 @@ class CommunityRepository {
       const row = existing ?? await one(client, `INSERT INTO community.community_member_request
         (community_id,request_type,request_by,target_user_id,status,reviewed_by)
         VALUES($1,'INVITE',$2,$3,'PENDING',NULL) RETURNING *`, [id,userId,target]);
+      if (!existing) await Notifications.createInTransaction(client, {
+        userId:row.target_user_id,actorId:row.request_by,
+        eventKey:`community-invitation:${row.id}:received`,type:'COMMUNITY_INVITATION_RECEIVED',
+        title:'New community invitation',body:'You received a community invitation.',
+        target:{type:'COMMUNITY',id},
+      });
       return { invitation: mapInvitation(row), updated: !existing };
     });
   }
