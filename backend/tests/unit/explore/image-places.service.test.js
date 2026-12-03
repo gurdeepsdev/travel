@@ -1,5 +1,8 @@
 import { jest } from '@jest/globals';
 const get = jest.fn(), query = jest.fn(), listPlaces = jest.fn(), warn = jest.fn();
+const redisGet=jest.fn(),redisSet=jest.fn(),redisEval=jest.fn(),cacheValues=new Map();
+const cacheRedis={status:'ready',get:redisGet,set:redisSet,eval:redisEval,on:jest.fn()};
+jest.unstable_mockModule('../../../src/config/redis.js',()=>({default:{duplicate:()=>cacheRedis}}));
 jest.unstable_mockModule('axios', () => ({ default: { get } }));
 jest.unstable_mockModule('../../../src/database/database-manager.js', () => ({ default: { query } }));
 jest.unstable_mockModule('../../../src/core/logger/logger.js', () => ({ default: { warn } }));
@@ -9,6 +12,10 @@ const original = [process.env.ARTICTERN_IMAGE_API_URL, process.env.ARTICTERN_IMA
 const image = { id: 'aws', url: 'https://media.artictern.com/x.jpg', mimeType: 'image/jpeg' };
 beforeEach(() => {
   jest.resetAllMocks();
+  cacheRedis.status='ready';cacheValues.clear();
+  redisGet.mockImplementation(async key=>cacheValues.get(key)??null);
+  redisSet.mockResolvedValue('OK');
+  redisEval.mockImplementation(async(_script,count,...args)=>{if(count===2)cacheValues.set(args[1],args[3]);return 1;});
   process.env.ARTICTERN_IMAGE_API_URL = 'https://dashboard-api.artictern.com/api/integration/v1';
   process.env.ARTICTERN_IMAGE_API_KEY = 'test-secret';
   query.mockResolvedValue({ rows: [{ name: 'Delhi', code: 'IN' }] });
@@ -60,4 +67,55 @@ test('malformed upstream response does not reach repository', async () => {
   get.mockResolvedValue({ data: { places: [{ image: null }] } });
   expect((await listImagePlaces({ cityId: 'city', limit: 20 })).places).toEqual([]);
   expect(listPlaces).not.toHaveBeenCalled();
+});
+test('cached catalog preserves response shape and still rechecks current city/POI eligibility',async()=>{
+  const first=await listImagePlaces({cityId:'city',limit:20});
+  expect(await listImagePlaces({cityId:'city',limit:20})).toEqual(first);
+  expect(get).toHaveBeenCalledTimes(1);expect(query).toHaveBeenCalledTimes(2);expect(listPlaces).toHaveBeenCalledTimes(2);
+  listPlaces.mockResolvedValue([]);expect((await listImagePlaces({cityId:'city',limit:20})).places).toEqual([]);
+  query.mockResolvedValue({rows:[]});expect((await listImagePlaces({cityId:'city',limit:20})).pagination).toEqual({hasMore:false,nextCursor:null});
+  expect(get).toHaveBeenCalledTimes(1);
+});
+test('same page concurrent calls make one catalog request, without coalescing POI filtering',async()=>{
+  const results=await Promise.all(Array.from({length:12},()=>listImagePlaces({cityId:'city',limit:20})));
+  expect(get).toHaveBeenCalledTimes(1);expect(listPlaces).toHaveBeenCalledTimes(12);
+  for(const result of results)expect(result).toEqual(results[0]);
+});
+test('keys isolate city, page size, cursor and image integration configuration without exposing secrets',async()=>{
+  await listImagePlaces({cityId:'city',limit:20});await listImagePlaces({cityId:'city2',limit:20});
+  await listImagePlaces({cityId:'city',limit:10});await listImagePlaces({cityId:'city',limit:20,cursor:'next'});
+  process.env.ARTICTERN_IMAGE_API_KEY='rotated-secret';await listImagePlaces({cityId:'city',limit:20});
+  expect(get).toHaveBeenCalledTimes(5);
+  const keys=redisSet.mock.calls.map(call=>call[0]);expect(new Set(keys).size).toBe(5);
+  expect(JSON.stringify(keys)).not.toMatch(/test-secret|rotated-secret|next/);
+});
+test.each(['offline','read-error','write-error'])('Redis %s preserves normal successful response',async kind=>{
+  if(kind==='offline')cacheRedis.status='reconnecting';
+  if(kind==='read-error')redisGet.mockRejectedValue(Error('redis private detail'));
+  if(kind==='write-error')redisEval.mockRejectedValue(Error('redis private detail'));
+  const result=await listImagePlaces({cityId:'city',limit:20});expect(result.places[0].image).toEqual(image);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('redis private detail');
+});
+test('outage and malformed pages are never cached and next request can recover',async()=>{
+  get.mockRejectedValueOnce(Error('outage'));expect((await listImagePlaces({cityId:'city',limit:20})).places).toEqual([]);
+  expect((await listImagePlaces({cityId:'city',limit:20})).places).toHaveLength(1);expect(get).toHaveBeenCalledTimes(2);
+  expect(cacheValues.size).toBe(1);
+});
+test('invalid cursor errors are never cached and keep the existing 400 response',async()=>{
+  get.mockRejectedValue({response:{status:400}});
+  for(let i=0;i<2;i++)await expect(listImagePlaces({cityId:'city',limit:20,cursor:'bad'})).rejects.toMatchObject({statusCode:400,code:'COMMON.VALIDATION_FAILED'});
+  expect(get).toHaveBeenCalledTimes(2);expect(cacheValues.size).toBe(0);
+});
+test('malformed upstream page recovers on retry without caching the empty fallback',async()=>{
+  get.mockResolvedValueOnce({data:{places:[{image:null}]}});
+  expect((await listImagePlaces({cityId:'city',limit:20})).places).toEqual([]);
+  expect((await listImagePlaces({cityId:'city',limit:20})).places).toHaveLength(1);
+  expect(get).toHaveBeenCalledTimes(2);
+});
+test('city rename and upstream URL changes use separate cluster-safe cache keys',async()=>{
+  await listImagePlaces({cityId:'city',limit:20});
+  query.mockResolvedValue({rows:[{name:'New Delhi',code:'IN'}]});await listImagePlaces({cityId:'city',limit:20});
+  process.env.ARTICTERN_IMAGE_API_URL='https://other.artictern.com/api/integration/v1';await listImagePlaces({cityId:'city',limit:20});
+  expect(get).toHaveBeenCalledTimes(3);
+  for(const [key] of redisSet.mock.calls)expect(key).toMatch(/^explore:image-catalog:v1:\{[a-f0-9]{64}\}:lock$/);
 });
