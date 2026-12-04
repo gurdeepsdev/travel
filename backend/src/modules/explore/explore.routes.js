@@ -4,6 +4,7 @@ import {
 
 import optionalAuthMiddleware
   from "../../middleware/optional-auth.middleware.js";
+import trendingCitiesRouter from './trending-cities.js';
 
 import validate
   from "../../middleware/validate.middleware.js";
@@ -28,6 +29,8 @@ import {
 
 const router =
   Router();
+
+router.use('/trending-cities', trendingCitiesRouter);
 
 router.get(
   "/countries",
