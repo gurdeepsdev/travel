@@ -29,7 +29,6 @@ afterAll(() => {
 
 describe.each([
   ["cities", "externalCityId", () => service.getCities()],
-  ["places", "externalPlaceId", () => service.getPlaces()],
 ])("%s image integration", (kind, idField, request) => {
   test("merges by ID, replaces existing images, preserves structure and null, one call", async () => {
     delete process.env.ARTICTERN_IMAGE_API_KEY;
@@ -78,12 +77,10 @@ test("sends provider fields together only", async () => {
 });
 
 
-test("general places endpoint retains places when AWS returns no image", async () => {
-  repository.listPlaces.mockResolvedValue([{ ...rows[0], image_asset_id: null }]);
+test("legacy place image resolver retains explicit null results", async () => {
   post.mockResolvedValue({ data: { images: [{ externalPlaceId: rows[0].id, image: null }] } });
-  const result = await service.getPlaces();
-  expect(result.places).toHaveLength(1);
-  expect(result.places[0].image).toBeNull();
+  const result = await resolveExploreImages('places', [rows[0]]);
+  expect(result.get(rows[0].id)).toBeNull();
   expect(post).toHaveBeenCalledTimes(1);
 });
 

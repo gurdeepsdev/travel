@@ -43,6 +43,8 @@ const postsRepositoryMock = {
 };
 
 const listImagePlaces = jest.fn();
+const listGlobalImagePlaces = jest.fn();
+jest.unstable_mockModule("../../../src/modules/explore/services/global-image-places.service.js", () => ({ listGlobalImagePlaces }));
 jest.unstable_mockModule("../../../src/modules/explore/services/image-places.service.js", () => ({ listImagePlaces }));
 
 jest.unstable_mockModule(
@@ -672,14 +674,8 @@ describe(
     test(
       "returns location-ranked places when coordinates are supplied",
       async () => {
-        exploreRepositoryMock
-          .listPlaces
-          .mockResolvedValue([
-            createPlaceRow({
-              distance_km:
-                12.105558,
-            }),
-          ]);
+        listGlobalImagePlaces.mockResolvedValue({ locationApplied: true,
+          places: [{ id: PLACE_ID, distanceKm: 12.11 }] });
 
         const result =
           await ExploreService
@@ -698,8 +694,7 @@ describe(
             });
 
         expect(
-          exploreRepositoryMock
-            .listPlaces,
+          listGlobalImagePlaces,
         ).toHaveBeenCalledWith({
           latitude:
             28.6139,
@@ -734,11 +729,8 @@ describe(
     test(
       "uses global place ordering when coordinates are unavailable",
       async () => {
-        exploreRepositoryMock
-          .listPlaces
-          .mockResolvedValue([
-            createPlaceRow(),
-          ]);
+        listGlobalImagePlaces.mockResolvedValue({ locationApplied: false,
+          places: [{ id: PLACE_ID, distanceKm: null }] });
 
         const result =
           await ExploreService
@@ -748,8 +740,7 @@ describe(
             });
 
         expect(
-          exploreRepositoryMock
-            .listPlaces,
+          listGlobalImagePlaces,
         ).toHaveBeenCalledWith({
           latitude:
             null,
