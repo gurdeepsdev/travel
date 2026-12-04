@@ -39,8 +39,10 @@ paths:
       description: >-
         Public UAT-only synthetic ranking, worldwide by default. Filters to one
         active country when countryId or countryCode is supplied (not both).
-        Counts descend, ties use city name then ID. No real visit counts or
-        image fetches. Outside UAT returns 503 without database reads.
+        Counts descend, ties use city name then ID. Counts are synthetic.
+        Images use the same resolver and fallback as /explore/cities; unavailable
+        images are null and never exclude a city. Outside UAT returns 503 without
+        database reads or image requests.
       operationId: listTrendingCities
       parameters:
         - in: query
@@ -83,7 +85,7 @@ paths:
                         type: array
                         items:
                           type: object
-                          required: [rank, id, name, officialName, latitude, longitude, country, beenThereCount]
+                          required: [rank, id, name, officialName, latitude, longitude, country, beenThereCount, image]
                           properties:
                             rank: {type: integer, minimum: 1}
                             id: {type: string, format: uuid}
@@ -92,6 +94,15 @@ paths:
                             latitude: {type: number, nullable: true}
                             longitude: {type: number, nullable: true}
                             beenThereCount: {type: integer, minimum: 1}
+                            image:
+                              type: object
+                              nullable: true
+                              description: Same image as Explore cities; use a placeholder when null. Resolve relative URLs against the API origin.
+                              required: [id, url, mimeType]
+                              properties:
+                                id: {type: string}
+                                url: {type: string, nullable: true}
+                                mimeType: {type: string, nullable: true}
                             country:
                               type: object
                               properties:
