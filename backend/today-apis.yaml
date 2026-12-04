@@ -32,6 +32,78 @@ tags:
   - name: Itinerary Groups
   - name: Visited City Itineraries
 paths:
+  /explore/trending-cities:
+    get:
+      tags: [Explore]
+      summary: List UAT demo trending cities
+      description: >-
+        Public UAT-only synthetic ranking, worldwide by default. Filters to one
+        active country when countryId or countryCode is supplied (not both).
+        Counts descend, ties use city name then ID. No real visit counts or
+        image fetches. Outside UAT returns 503 without database reads.
+      operationId: listTrendingCities
+      parameters:
+        - in: query
+          name: countryId
+          schema: {type: string, format: uuid}
+        - in: query
+          name: countryCode
+          description: Two-letter country code, normalized to uppercase.
+          schema: {type: string, pattern: '^[A-Za-z]{2}$'}
+        - in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 50, default: 10}
+      responses:
+        '200':
+          description: Ranked demo cities; empty list when no eligible rows exist.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean, enum: [true]}
+                  message: {type: string}
+                  requestId: {type: string}
+                  timestamp: {type: string, format: date-time}
+                  data:
+                    type: object
+                    required: [scope, isDemo, countSource, country, cities]
+                    properties:
+                      scope: {type: string, enum: [WORLDWIDE, COUNTRY]}
+                      isDemo: {type: boolean, enum: [true]}
+                      countSource: {type: string, enum: [UAT_DEMO]}
+                      country:
+                        type: object
+                        nullable: true
+                        properties:
+                          id: {type: string, format: uuid}
+                          name: {type: string}
+                          code: {type: string}
+                      cities:
+                        type: array
+                        items:
+                          type: object
+                          required: [rank, id, name, officialName, latitude, longitude, country, beenThereCount]
+                          properties:
+                            rank: {type: integer, minimum: 1}
+                            id: {type: string, format: uuid}
+                            name: {type: string}
+                            officialName: {type: string, nullable: true}
+                            latitude: {type: number, nullable: true}
+                            longitude: {type: number, nullable: true}
+                            beenThereCount: {type: integer, minimum: 1}
+                            country:
+                              type: object
+                              properties:
+                                id: {type: string, format: uuid}
+                                name: {type: string}
+                                code: {type: string}
+        '400':
+          description: Invalid query or conflicting country filters.
+        '404':
+          description: Country not found or inactive (EXPLORE.COUNTRY_NOT_FOUND).
+        '503':
+          description: Demo unavailable outside UAT (EXPLORE.TRENDING_NOT_AVAILABLE).
   '/users/me/visited-cities/{cityId}/itinerary-draft':
     parameters:
       - { name: cityId, in: path, required: true, schema: { type: string, format: uuid } }
