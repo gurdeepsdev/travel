@@ -408,6 +408,25 @@ class ExploreRepository {
 
 
 
+    async listImagePlaceCities({ latitude = null, longitude = null, radiusKm = 50 } = {}) {
+      const hasLocation = latitude !== null && longitude !== null;
+      const { rows } = await Database.query(`
+        SELECT city.id FROM poi.cities city
+        WHERE city.is_active IS TRUE AND EXISTS (
+          SELECT 1 FROM poi.places p WHERE p.city_id = city.id
+            AND COALESCE(p.is_closed, false) IS FALSE
+            AND ($1::double precision IS NULL OR (
+              6371 * 2 * ASIN(SQRT(
+                POWER(SIN(RADIANS(p.latitude - $1::double precision) / 2), 2)
+                + COS(RADIANS($1::double precision)) * COS(RADIANS(p.latitude))
+                * POWER(SIN(RADIANS(p.longitude - $2::double precision) / 2), 2)
+              )) <= $3::double precision
+            ))
+        ) ORDER BY city.id`, [hasLocation ? Number(latitude) : null,
+        hasLocation ? Number(longitude) : null, Math.max(1, Math.min(Number(radiusKm) || 50, 500))]);
+      return rows;
+    }
+
     async listPlaces({
     cityId = null,
     latitude = null,
@@ -415,6 +434,7 @@ class ExploreRepository {
     radiusKm = 50,
     limit = 10,
     imageTargets = null,
+    imagePlaceIds = null,
   } = {}) {
     const hasLocation =
       latitude !== null &&
@@ -607,6 +627,7 @@ class ExploreRepository {
           WHERE target.provider = CASE WHEN LOWER(place.provider) = 'google_places' THEN 'google' ELSE LOWER(place.provider) END
             AND target."providerId" = place.provider_id
         )`}
+        ${imagePlaceIds === null ? '' : `AND place.id = ANY($${imageTargets === null ? 6 : 7}::uuid[])`}
 
       ORDER BY
         CASE
@@ -646,6 +667,7 @@ class ExploreRepository {
 
           safeLimit,
           ...(imageTargets === null ? [] : [JSON.stringify(imageTargets)]),
+          ...(imagePlaceIds === null ? [] : [imagePlaceIds]),
         ],
       );
 

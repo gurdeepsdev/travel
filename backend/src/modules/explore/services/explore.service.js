@@ -5,6 +5,7 @@ import ExploreMapper
   from "../mappers/explore.mapper.js";
 import { resolveExploreImages } from "./explore-images.service.js";
 import { listImagePlaces } from "./image-places.service.js";
+import { listGlobalImagePlaces } from './global-image-places.service.js';
 
 import PostsRepository
   from "../../users/repositories/posts.repository.js";
@@ -87,37 +88,7 @@ class ExploreService {
     radiusKm = 50,
     limit = 10,
   } = {}) {
-    const placeRows =
-      await ExploreRepository
-        .listPlaces({
-          latitude,
-          longitude,
-          radiusKm,
-          limit,
-        });
-
-    const images = await resolveExploreImages("places", placeRows);
-
-    return {
-      locationApplied:
-        latitude !== null &&
-        longitude !== null,
-
-      places:
-        placeRows
-          .map(
-            (row) =>
-              ExploreMapper
-                .toPlace(
-                  row,
-                ),
-          )
-          .filter(
-            Boolean,
-          ).map((place) => images?.has(place.id)
-            ? { ...place, image: images.get(place.id) }
-            : place),
-    };
+    return listGlobalImagePlaces({ latitude, longitude, radiusKm, limit });
   }
 
   async getFeed({

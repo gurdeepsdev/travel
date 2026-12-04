@@ -6030,9 +6030,16 @@ paths:
     get:
       tags:
         - Explore
-      summary: List nearby or globally ranked places
+      summary: List nearby or globally ranked image-backed places
       description: |
-        When latitude and longitude are supplied, returns open places within radiusKm ordered by distance. Without coordinates, returns open places using rating, review count, and name ordering.
+        Returns only local open POIs matching the published image catalog used
+        by city places, with published title, description and image. With latitude
+        and longitude, applies the existing radiusKm filter and distance ordering.
+        Without coordinates, uses rating, review count, name and ID ordering.
+        Image eligibility is applied before limit. Response format remains
+        locationApplied and places, without pagination. Missing catalog matches or
+        catalog outages can return fewer places or an empty list, with no
+        image-less fallback. Reuses catalog caching and request coalescing.
       operationId: getExplorePlaces
       parameters:
         - name: latitude
