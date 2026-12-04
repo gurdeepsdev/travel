@@ -1,6 +1,8 @@
 import { jest } from '@jest/globals';
 
 const query = jest.fn();
+const resolveExploreImages = jest.fn();
+jest.unstable_mockModule('../../../src/modules/explore/services/explore-images.service.js', () => ({ resolveExploreImages }));
 jest.unstable_mockModule('../../../src/database/database-manager.js', () => ({ default: { query } }));
 const { listTrendingCities, trendingCitiesSchema } = await import('../../../src/modules/explore/trending-cities.js');
 const country = { id: 'b35eb012-7342-48d2-b387-b081a8c0dbb7', name: 'India', code: 'IN' };
@@ -8,7 +10,7 @@ const row = { id: '994ea28a-6ad8-4542-9740-c7d8d48696aa', name: 'Delhi', officia
   latitude: 28.6, longitude: 77.2, country_id: country.id, country_name: country.name,
   country_code: 'IN', demo_been_there_count: 7000 };
 const originalEnvironment = process.env.NODE_ENV;
-beforeEach(() => { process.env.NODE_ENV = 'uat'; query.mockReset(); });
+beforeEach(() => { process.env.NODE_ENV = 'uat'; query.mockReset(); resolveExploreImages.mockReset().mockResolvedValue(null); });
 afterAll(() => { process.env.NODE_ENV = originalEnvironment; });
 const parse = query => trendingCitiesSchema.parse({ params: {}, query }).query;
 
@@ -18,7 +20,7 @@ test('defaults worldwide and maps the documented response without mutating rows'
   const result = await listTrendingCities(parse({}));
   expect(result).toEqual({ scope: 'WORLDWIDE', isDemo: true, countSource: 'UAT_DEMO', country: null,
     cities: [{ rank: 1, id: row.id, name: 'Delhi', officialName: null, latitude: 28.6,
-      longitude: 77.2, country, beenThereCount: 7000 }] });
+      longitude: 77.2, country, beenThereCount: 7000, image: null }] });
   expect(query.mock.calls[0][1]).toEqual([null, 10]);
   expect(row).not.toHaveProperty('rank');
 });
@@ -48,6 +50,7 @@ test.each(['production', 'development', 'test'])('blocks dummy data in %s withou
   await expect(listTrendingCities(parse({}))).rejects.toMatchObject({ statusCode: 503,
     code: 'EXPLORE.TRENDING_NOT_AVAILABLE' });
   expect(query).not.toHaveBeenCalled();
+  expect(resolveExploreImages).not.toHaveBeenCalled();
 });
 
 test('unknown/inactive country returns 404 without querying counts', async () => {
@@ -66,3 +69,44 @@ test.each([{ limit: 0 }, { limit: 51 }, { limit: '1.5' }, { limit: 'x' },
   { countryCode: 'IND' }, { countryCode: '' }, { countryId: 'invalid' },
   { countryId: country.id, countryCode: 'IN' }, { unexpected: true }, { limit: ['1', '2'] }])(
   'rejects invalid query %p', query => { expect(() => parse(query)).toThrow(); });
+
+test('uses the shared city image resolver without changing rank or count', async () => {
+  query.mockResolvedValue({ rows: [row] });
+  const image = { id: 'city-photo', url: 'https://images.example.com/delhi.jpg', mimeType: 'image/jpeg' };
+  resolveExploreImages.mockResolvedValue(new Map([[row.id, image]]));
+  const result = await listTrendingCities(parse({ countryCode: undefined }));
+  expect(resolveExploreImages).toHaveBeenCalledWith('cities', [row]);
+  expect(result.cities[0]).toMatchObject({ rank: 1, beenThereCount: 7000, image });
+});
+
+test('explicit resolver null overrides local image, matching Explore cities', async () => {
+  query.mockResolvedValue({ rows: [{ ...row, image_asset_id: row.id, image_storage_provider: 'local', image_storage_key: 'icon.png' }] });
+  resolveExploreImages.mockResolvedValue(new Map([[row.id, null]]));
+  expect((await listTrendingCities(parse({}))).cities[0].image).toBeNull();
+});
+
+test('missing integration/outage preserves the existing local city image', async () => {
+  query.mockResolvedValue({ rows: [{ ...row, image_asset_id: row.id, image_storage_provider: 'local',
+    image_storage_key: 'icon.png', image_is_public: true, image_mime_type: 'image/png' }] });
+  expect((await listTrendingCities(parse({}))).cities[0].image).toEqual({
+    id: row.id, url: `/api/v1/media/assets/${row.id}/content`, mimeType: 'image/png',
+  });
+});
+
+test('resolves all 50 cities in bounded batches and preserves ordering', async () => {
+  const rows = Array.from({ length: 50 }, (_, i) => ({ ...row, id: `city-${i}` }));
+  query.mockResolvedValue({ rows });
+  resolveExploreImages.mockImplementation(async (kind, batch) => new Map(batch.map(r => [r.id, {
+    id: r.id, url: `https://images.example.com/${r.id}.jpg`, mimeType: 'image/jpeg',
+  }])));
+  const result = await listTrendingCities(parse({ limit: 50 }));
+  expect(resolveExploreImages.mock.calls.map(c => c[1].length)).toEqual([20, 20, 10]);
+  expect(result.cities.map(c => c.id)).toEqual(rows.map(r => r.id));
+  expect(result.cities.every(c => c.image.id === c.id)).toBe(true);
+});
+
+test('empty ranking does not call image integration', async () => {
+  query.mockResolvedValue({ rows: [] });
+  await listTrendingCities(parse({}));
+  expect(resolveExploreImages).not.toHaveBeenCalled();
+});

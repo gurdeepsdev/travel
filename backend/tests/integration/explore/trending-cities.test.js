@@ -8,6 +8,8 @@ import express from 'express';
 import request from 'supertest';
 
 let pool;
+const resolveExploreImages = jest.fn().mockResolvedValue(null);
+jest.unstable_mockModule('../../../src/modules/explore/services/explore-images.service.js', () => ({ resolveExploreImages }));
 jest.unstable_mockModule('../../../src/database/database-manager.js', () => ({
   default: { query: (...args) => pool.query(...args) },
 }));
@@ -35,9 +37,14 @@ suite('Trending cities PostgreSQL/API integration', () => {
     pool = new pg.Pool({ host: directory, user: userInfo().username, database: 'postgres' });
     await pool.query(`CREATE SCHEMA poi;
       CREATE TABLE poi.countries (id uuid PRIMARY KEY, name text, code text, is_active boolean DEFAULT true);
+      CREATE SCHEMA media;
+      CREATE TABLE media.assets (id uuid PRIMARY KEY, storage_provider text, storage_key text,
+        mime_type text, is_public boolean, deleted_at timestamptz);
       CREATE TABLE poi.cities (id uuid PRIMARY KEY, country_id uuid REFERENCES poi.countries(id),
         name text, official_name text, latitude double precision, longitude double precision,
-        is_active boolean DEFAULT true);`);
+        is_active boolean DEFAULT true, icon_asset_id uuid);
+      CREATE TABLE poi.places (id uuid PRIMARY KEY, city_id uuid, media_id uuid,
+        is_closed boolean, rating numeric, review_count integer);`);
     await pool.query(migration);
     await pool.query(migration);
     await pool.query(`INSERT INTO poi.countries(id,name,code) VALUES ($1,'India','IN'),($2,'France','FR')`, [india, france]);
@@ -51,7 +58,7 @@ suite('Trending cities PostgreSQL/API integration', () => {
         VALUES ($1,$2,'isolated-test',$3)`, [cityId(n), count, demoActive]);
     }
   }, 30000);
-  beforeEach(() => { process.env.NODE_ENV = 'uat'; });
+  beforeEach(() => { process.env.NODE_ENV = 'uat'; resolveExploreImages.mockReset().mockResolvedValue(null); });
   afterAll(async () => {
     process.env.NODE_ENV = originalEnvironment;
     await pool?.end();
@@ -67,6 +74,7 @@ suite('Trending cities PostgreSQL/API integration', () => {
     ]);
     expect(res.body.data.cities[0].latitude).toBeNull();
     expect(res.body.data.country).toBeNull();
+    expect(res.body.data.cities.every(c => c.image === null)).toBe(true);
   });
   test('country code/id equivalence and limit', async () => {
     const byCode = await request(app).get('/explore/trending-cities?countryCode=in&limit=1').expect(200);
@@ -91,5 +99,34 @@ suite('Trending cities PostgreSQL/API integration', () => {
       const empty = await request(app).get('/explore/trending-cities?countryCode=IN').expect(200);
       expect(empty.body.data.cities).toEqual([]);
     } finally { await pool.query('ROLLBACK'); }
+  });
+
+  test('public city icon wins over POI cover; closed/private/deleted covers excluded', async () => {
+    const assetId = n => `00000000-0000-4000-8002-${String(n).padStart(12, '0')}`;
+    await pool.query('BEGIN');
+    try {
+      for (const [n, isPublic, deleted] of [[1, true, null], [2, true, null],
+        [3, false, null], [4, true, '2026-01-01'], [5, true, null]]) {
+        await pool.query(`INSERT INTO media.assets VALUES ($1,'local',$2,'image/png',$3,$4)`,
+          [assetId(n), `test-${n}.png`, isPublic, deleted]);
+      }
+      await pool.query('UPDATE poi.cities SET icon_asset_id=$1 WHERE id=$2', [assetId(1), cityId(2)]);
+      for (const [n, city, closed, rating] of [[2, 2, false, 4], [3, 3, false, 5],
+        [4, 3, false, 5], [5, 3, true, 5], [1, 3, false, 3]]) {
+        await pool.query('INSERT INTO poi.places VALUES ($1,$2,$3,$4,$5,10)',
+          [assetId(n), cityId(city), assetId(n), closed, rating]);
+      }
+      const res = await request(app).get('/explore/trending-cities?countryCode=IN').expect(200);
+      expect(res.body.data.cities.map(c => c.image)).toEqual([2, 3].map(() => ({
+        id: assetId(1), url: `/api/v1/media/assets/${assetId(1)}/content`, mimeType: 'image/png',
+      })));
+    } finally { await pool.query('ROLLBACK'); }
+  });
+
+  test('resolved image is included in API response with ranks unchanged', async () => {
+    const image = { id: 'resolved-image', url: 'https://images.example.com/paris.jpg', mimeType: 'image/jpeg' };
+    resolveExploreImages.mockResolvedValue(new Map([[cityId(1), image]]));
+    const res = await request(app).get('/explore/trending-cities').expect(200);
+    expect(res.body.data.cities[0]).toMatchObject({ rank: 1, name: 'Paris', beenThereCount: 100, image });
   });
 });
