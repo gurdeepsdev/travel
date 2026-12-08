@@ -32,6 +32,92 @@ tags:
   - name: Itinerary Groups
   - name: Visited City Itineraries
 paths:
+  '/communities/{communityId}/invite-candidates':
+    get:
+      tags: [Communities]
+      summary: List my connections with community-specific invitation status
+      operationId: listCommunityInviteCandidates
+      description: >
+        Active community admins only. Lists the caller's established connections,
+        excluding self, inactive users, deleted profiles, either-direction blocks
+        and community-banned users. Active membership takes precedence as
+        ALREADY_MEMBER, otherwise a pending INVITE by any admin gives
+        INVITATION_SENT; resolved invitations permit INVITE. Community invitations
+        do not expire: expiresAt is null. JOIN requests do not count as invitations.
+        Read-only; no membership, invitation or notification changes. Search is
+        unsupported. Send invitations through the existing community invitations
+        POST with userId only, then refresh this list.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: communityId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: cursor
+          in: query
+          description: Opaque nextCursor from the previous page, URL-encoded.
+          schema: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        '200':
+          description: Connections ordered by connection time then ID descending; authorized empty lists return 200.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessBase'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [communityId, candidates, pagination]
+                        properties:
+                          communityId: { type: string, format: uuid }
+                          candidates:
+                            type: array
+                            items:
+                              type: object
+                              required: [userId, username, displayName, isVerified, profilePhoto, inviteStatus, canInvite, invitation]
+                              properties:
+                                userId: { type: string, format: uuid }
+                                username: { type: string, nullable: true }
+                                displayName: { type: string, nullable: true }
+                                isVerified: { type: boolean }
+                                profilePhoto:
+                                  type: object
+                                  nullable: true
+                                  description: Prefix relative URLs with the API origin.
+                                  properties:
+                                    assetId: { type: string, format: uuid }
+                                    url: { type: string, nullable: true }
+                                    mimeType: { type: string, nullable: true }
+                                inviteStatus:
+                                  type: string
+                                  enum: [INVITE, INVITATION_SENT, ALREADY_MEMBER]
+                                canInvite: { type: boolean }
+                                invitation:
+                                  type: object
+                                  nullable: true
+                                  properties:
+                                    id: { type: string, format: uuid }
+                                    status: { type: string, enum: [PENDING] }
+                                    invitedBy: { type: string, format: uuid }
+                                    expiresAt:
+                                      type: string
+                                      format: date-time
+                                      nullable: true
+                                      enum: [null]
+                                      description: Always null; community invitations do not expire.
+                          pagination:
+                            type: object
+                            properties:
+                              hasMore: { type: boolean }
+                              nextCursor: { type: string, nullable: true }
+        '400': { description: Invalid community ID, query or cursor }
+        '401': { description: Authentication required }
+        '404': { description: Community unavailable or active admin access absent, including banned admins }
   /explore/trending-cities:
     get:
       tags: [Explore]

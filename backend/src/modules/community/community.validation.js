@@ -10,6 +10,7 @@ export const multipartCreation = creation.extend({ body: creation.shape.body.omi
 export const editing = resource.extend({ body: fields.partial().refine(value => Object.keys(value).length > 0, 'Provide a community field to update.') });
 export const multipartEditing = resource.extend({ body: fields.omit({ iconAssetId: true }).partial() });
 export const members = resource.extend({ query: page });
+export const inviteCandidates = resource.extend({ query: page.extend({ cursor: z.string().trim().min(1).max(1000).optional() }) });
 export const member = resource.extend({ params: z.object({ communityId: id, userId: id }).strict() });
 export const role = member.extend({ body: z.object({ role: z.enum(['ADMIN', 'MEMBER']) }).strict() });
 export const ban = member.extend({ body: z.object({ reason: z.string().trim().min(1).max(250).optional() }).strict().optional() });

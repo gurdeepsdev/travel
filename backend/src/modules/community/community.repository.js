@@ -4,6 +4,7 @@ import { decodeCursor, encodeCursor } from '../../shared/utils/cursor.js';
 import { buildCommunityShareUrl } from './community-share-url.util.js';
 import { publishCommunityNotice } from './community-chat-notices.service.js';
 import Notifications from '../notifications/notification.repository.js';
+import { buildAssetUrl } from '../users/utils/asset-url.util.js';
 
 const fail = (code, message, statusCode = 404) => { throw new AppError({ code: `COMMUNITY.${code}`, message, statusCode }); };
 const one = async (client, sql, params = []) => (await client.query(sql, params)).rows[0];
@@ -71,6 +72,61 @@ async function succession(client, id) {
     WHERE community_id=$1 AND status='PENDING' AND EXISTS(SELECT 1 FROM community.communities WHERE id=$1 AND deleted_at IS NOT NULL)`, [id]);
 }
 class CommunityRepository {
+  async listInviteCandidates(userId, communityId, { limit = 20, cursor } = {}) {
+    const position = decodeCursor(cursor);
+    // Gate access and candidate visibility in one read-only database snapshot.
+    const { rows } = await Database.query(`
+      SELECT c.id AS authorized_community_id, candidate.*
+      FROM community.communities c
+      JOIN community.community_members admin ON admin.community_id=c.id AND admin.user_id=$2::uuid
+        AND upper(admin.status)='ACTIVE' AND upper(admin.role)='ADMIN'
+      LEFT JOIN LATERAL (
+        SELECT connection.id AS connection_id, connection.connected_at::text AS cursor_time,
+          u.id AS user_id, p.username, p.display_name, p.is_verified,
+          a.id AS photo_id, a.storage_key, a.storage_provider, a.is_public, a.mime_type,
+          EXISTS (SELECT 1 FROM community.community_members m WHERE m.community_id=c.id
+            AND m.user_id=u.id AND upper(m.status)='ACTIVE') AS is_member,
+          pending.id AS invitation_id, pending.request_by AS invited_by
+        FROM users.connections connection
+        JOIN auth.users u ON u.id=CASE WHEN connection.user_low_id=$2::uuid
+          THEN connection.user_high_id ELSE connection.user_low_id END AND u.status='ACTIVE'
+        JOIN users.profiles p ON p.user_id=u.id AND p.deleted_at IS NULL
+        LEFT JOIN media.assets a ON a.id=p.profile_photo_asset_id AND a.deleted_at IS NULL
+        LEFT JOIN LATERAL (
+          SELECT i.id,i.request_by FROM community.community_member_request i
+          WHERE i.community_id=c.id AND i.target_user_id=u.id AND i.request_type='INVITE' AND i.status='PENDING'
+          ORDER BY i.created_at DESC,i.id DESC LIMIT 1
+        ) pending ON true
+        WHERE (connection.user_low_id=$2::uuid OR connection.user_high_id=$2::uuid)
+          AND u.id<>$2::uuid
+          AND NOT EXISTS (SELECT 1 FROM users.blocked_users b
+            WHERE (b.user_id=$2::uuid AND b.blocked_user_id=u.id)
+              OR (b.user_id=u.id AND b.blocked_user_id=$2::uuid))
+          AND NOT EXISTS (SELECT 1 FROM community.community_bans b
+            WHERE b.community_id=c.id AND b.banned_user_id=u.id)
+          AND ($3::timestamp IS NULL OR (connection.connected_at,connection.id)<($3::timestamp,$4::uuid))
+        ORDER BY connection.connected_at DESC,connection.id DESC LIMIT $5
+      ) candidate ON true
+      WHERE c.id=$1::uuid AND c.deleted_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM community.community_bans b WHERE b.community_id=c.id AND b.banned_user_id=$2::uuid)
+      ORDER BY candidate.cursor_time::timestamp DESC,candidate.connection_id DESC
+    `, [communityId, userId, position?.createdAt ?? null, position?.id ?? null, limit + 1]);
+    if (!rows.length) fail('NOT_FOUND', 'Community is unavailable.');
+    const candidates = rows.filter(row => row.connection_id);
+    const items = candidates.slice(0, limit), last = items.at(-1);
+    const hasMore = candidates.length > limit;
+    return { communityId, candidates: items.map(row => ({
+      userId: row.user_id, username: row.username, displayName: row.display_name, isVerified: row.is_verified,
+      profilePhoto: row.photo_id ? { assetId: row.photo_id, mimeType: row.mime_type,
+        url: buildAssetUrl({ assetId: row.photo_id, storageKey: row.storage_key,
+          storageProvider: row.storage_provider, isPublic: row.is_public }) } : null,
+      inviteStatus: row.is_member ? 'ALREADY_MEMBER' : row.invitation_id ? 'INVITATION_SENT' : 'INVITE',
+      canInvite: !row.is_member && !row.invitation_id,
+      invitation: !row.is_member && row.invitation_id ? { id: row.invitation_id,
+        status: 'PENDING', invitedBy: row.invited_by, expiresAt: null } : null,
+    })), pagination: { hasMore, nextCursor: hasMore
+      ? encodeCursor({ createdAt: last.cursor_time, id: last.connection_id }) : null } };
+  }
   async invite(userId, id, target) {
     return Database.transaction(async client => {
       await access(client, id, userId, true);

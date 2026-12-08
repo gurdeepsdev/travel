@@ -3,7 +3,7 @@ import express from 'express';
 import request from 'supertest';
 const create=jest.fn(),get=jest.fn();
 const methods={create,get,list:jest.fn(),update:jest.fn(),remove:jest.fn(),join:jest.fn(),
-  memberAction:jest.fn(),members:jest.fn(),requests:jest.fn(),review:jest.fn(),invite:jest.fn(),listInvitations:jest.fn(),respondInvitation:jest.fn()};
+  memberAction:jest.fn(),members:jest.fn(),requests:jest.fn(),review:jest.fn(),invite:jest.fn(),listInvitations:jest.fn(),respondInvitation:jest.fn(),listInviteCandidates:jest.fn()};
 jest.unstable_mockModule('../../../src/middleware/auth.middleware.js',()=>({default:{authenticate:(req,res,next)=>{
   if(!req.headers.authorization)return res.status(401).json({success:false});
   req.user={id:'11111111-1111-4111-8111-111111111111'};next();
@@ -29,6 +29,7 @@ test('invalid IDs never reach the repository',async()=>{
 });
 const id='11111111-1111-4111-8111-111111111111',user='22222222-2222-4222-8222-222222222222';
 const routes=[
+  ['get',`/communities/${id}/invite-candidates`,undefined,'listInviteCandidates'],
   ['post',`/communities/${id}/invitations`,{userId:user},'invite'],
   ['get',`/communities/${id}/invitations`,undefined,'listInvitations'],
   ['get','/users/me/community-invitations',undefined,'listInvitations'],
@@ -63,4 +64,16 @@ test.each(routes)('%s %s rejects missing authentication',async(method,path,body)
   let call=request(app)[method]('/api/v1'+path);if(body)call=call.send(body);
   expect((await call).status).toBe(401);
   for(const fn of Object.values(methods))expect(fn).not.toHaveBeenCalled();
+});
+test('candidate route forwards validated pagination and returns documented envelope',async()=>{
+  const data={communityId:id,candidates:[],pagination:{hasMore:false,nextCursor:null}};
+  methods.listInviteCandidates.mockResolvedValue(data);
+  const response=await request(app).get(`/api/v1/communities/${id}/invite-candidates?limit=2`).set('Authorization','Bearer test');
+  expect(response.status).toBe(200);
+  expect(response.body).toMatchObject({success:true,message:'Community invite candidates fetched successfully.',data});
+  expect(methods.listInviteCandidates).toHaveBeenCalledWith(id,id,{limit:2});
+});
+test.each(['limit=0','limit=51','limit=1.5','search=name','cursor='])('candidate route rejects %s',async query=>{
+  const response=await request(app).get(`/api/v1/communities/${id}/invite-candidates?${query}`).set('Authorization','Bearer test');
+  expect(response.status).toBe(400);expect(methods.listInviteCandidates).not.toHaveBeenCalled();
 });
