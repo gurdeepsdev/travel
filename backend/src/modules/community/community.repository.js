@@ -41,12 +41,14 @@ async function event(client, id) {
   await client.query(`INSERT INTO chat.event_outbox(conversation_id,event_type)
     SELECT id,'conversation.updated' FROM chat.conversations WHERE community_id=$1 AND deleted_at IS NULL`, [id]);
 }
-async function activate(client, id, userId) {
+async function activate(client, id, userId, actorId = userId) {
   if (!await one(client, "SELECT id FROM auth.users WHERE id=$1 AND status='ACTIVE'", [userId])) fail('MEMBER_NOT_FOUND', 'Active user is unavailable.');
+  const alreadyActive = await one(client, "SELECT id FROM community.community_members WHERE community_id=$1 AND user_id=$2 AND upper(status)='ACTIVE'", [id,userId]);
   await client.query(`INSERT INTO community.community_members(community_id,user_id,role,status) VALUES($1,$2,'MEMBER','ACTIVE')
     ON CONFLICT(community_id,user_id) DO UPDATE SET status='ACTIVE',role=CASE WHEN upper(community.community_members.status)='ACTIVE'
     THEN community.community_members.role ELSE 'MEMBER' END,updated_at=CURRENT_TIMESTAMP`, [id, userId]);
   await recount(client, id);
+  if (!alreadyActive) await publishCommunityNotice(client, { communityId: id, actorId, memberId: userId, type: 'MEMBER_JOINED' });
   await client.query("UPDATE community.community_member_request SET status='CANCELLED',updated_at=CURRENT_TIMESTAMP WHERE community_id=$1 AND target_user_id=$2 AND request_type='INVITE' AND status='PENDING'", [id,userId]);
 }
 async function blocked(client, first, second) {
@@ -247,6 +249,7 @@ class CommunityRepository {
         VALUES($1,$2,$3,$4,$5,1) RETURNING id`, [userId, input.name, input.description ?? null, input.iconAssetId, input.joinType]);
       await client.query("INSERT INTO community.community_members(community_id,user_id,role,status) VALUES($1,$2,'ADMIN','ACTIVE')", [row.id, userId]);
       await client.query("INSERT INTO chat.conversations(conversation_type,community_id,request_status) VALUES('community',$1,'ACCEPTED')", [row.id]);
+      await publishCommunityNotice(client, { communityId: row.id, actorId: userId, type: 'COMMUNITY_CREATED', communityName: input.name });
       return row.id;
   }
   async update(userId, id, input) {
@@ -341,9 +344,11 @@ class CommunityRepository {
           ON CONFLICT(community_id,banned_user_id) DO NOTHING`, [id, userId, target, input.reason ?? null]);
       }
       if (member) await client.query("UPDATE community.community_members SET status='REMOVED',updated_at=CURRENT_TIMESTAMP WHERE community_id=$1 AND user_id=$2", [id, target]);
-      if (member?.role.toUpperCase() === 'ADMIN')
+      if (member)
         await publishCommunityNotice(client, { communityId: id, actorId: userId, memberId: target,
-          type: action === 'leave' ? 'ADMIN_LEFT' : 'ADMIN_REMOVED' });
+          type: member.role.toUpperCase() === 'ADMIN'
+            ? (action === 'leave' ? 'ADMIN_LEFT' : 'ADMIN_REMOVED')
+            : (action === 'leave' ? 'MEMBER_LEFT' : 'MEMBER_REMOVED') });
       await client.query("UPDATE community.community_member_request SET status='CANCELLED',updated_at=CURRENT_TIMESTAMP WHERE community_id=$1 AND (request_by=$2 OR (request_type='INVITE' AND target_user_id=$2)) AND status='PENDING'", [id, target]);
       await succession(client, id); await event(client, id);
       return { communityId: id, userId: target, status: action === 'ban' ? 'BANNED' : 'REMOVED' };
@@ -370,7 +375,7 @@ class CommunityRepository {
       if (row.status !== 'PENDING') fail('REQUEST_RESOLVED', 'Join request already resolved.', 409);
       if (status === 'ACCEPTED') {
         if (await one(client, 'SELECT id FROM community.community_bans WHERE community_id=$1 AND banned_user_id=$2', [id, row.request_by])) fail('MEMBER_BANNED', 'Requested member is banned.', 409);
-        await activate(client, id, row.request_by);
+        await activate(client, id, row.request_by, userId);
       }
       await client.query(`UPDATE community.community_member_request SET status=$2,reviewed_by=$3,reviewed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=$1`, [requestId, status, cancel ? null : userId]);
       await event(client, id);

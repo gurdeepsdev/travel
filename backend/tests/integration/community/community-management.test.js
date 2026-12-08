@@ -221,18 +221,91 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     expect((await communities.list(owner,{limit:10},true)).communities).toHaveLength(1);
     expect((await communities.list(member,{limit:10},true)).communities).toHaveLength(0);
   });
+  const notices=async c=>(await pool.query('SELECT * FROM chat.chat_messages WHERE conversation_id=$1 ORDER BY created_at,id',[c.conversationId])).rows;
+  test('creation and open join create named SYSTEM notices once and rejoining adds one new notice',async()=>{
+    await pool.query("UPDATE users.profiles SET display_name='Sparsh' WHERE user_id=$1",[owner]);
+    await pool.query("UPDATE users.profiles SET display_name='Guri' WHERE user_id=$1",[member]);
+    const c=await create();
+    expect((await notices(c))[0]).toMatchObject({message_type:'SYSTEM',message_content:'Sparsh created the community.',
+      group_event:{type:'COMMUNITY_CREATED',communityId:c.id,actorId:owner,memberId:owner}});
+    await communities.join(member,c.id);await communities.join(member,c.id);
+    expect((await notices(c)).map(x=>x.group_event.type)).toEqual(['COMMUNITY_CREATED','MEMBER_JOINED']);
+    expect((await notices(c))[1].message_content).toBe('Guri joined the community.');
+    await communities.memberAction(member,c.id,member,'leave');
+    expect((await notices(c)).at(-1)).toMatchObject({message_content:'Guri left the community.',group_event:{type:'MEMBER_LEFT',actorId:member,memberId:member}});
+    await expect(communities.memberAction(member,c.id,member,'leave')).rejects.toMatchObject({statusCode:404});
+    await communities.join(member,c.id);
+    const rows=await notices(c);
+    expect(rows.map(x=>x.group_event.type)).toEqual(['COMMUNITY_CREATED','MEMBER_JOINED','MEMBER_LEFT','MEMBER_JOINED']);
+    expect((await pool.query("SELECT count(*) FROM chat.event_outbox WHERE conversation_id=$1 AND event_type='message.created'",[c.conversationId])).rows[0].count).toBe('4');
+    expect((await pool.query('SELECT last_message_id FROM chat.conversations WHERE id=$1',[c.conversationId])).rows[0].last_message_id).toBe(rows.at(-1).id);
+  });
+  test('approval emits join notice only upon acceptance and attributes reviewer and member correctly',async()=>{
+    const c=await create('APPROVAL');const request=await communities.join(member,c.id);
+    expect((await notices(c)).map(x=>x.group_event.type)).toEqual(['COMMUNITY_CREATED']);
+    await communities.review(owner,c.id,request.requestId,'ACCEPTED');
+    await communities.review(owner,c.id,request.requestId,'ACCEPTED');
+    expect((await notices(c))).toHaveLength(2);
+    expect((await notices(c))[1].group_event).toMatchObject({type:'MEMBER_JOINED',actorId:owner,memberId:member});
+  });
+  test('invitation acceptance emits one join notice; sending, decline and cancellation do not',async()=>{
+    const c=await create('APPROVAL');const invite=await communities.invite(owner,c.id,member);
+    expect(await notices(c)).toHaveLength(1);
+    await communities.respondInvitation(member,c.id,invite.invitation.id,'ACCEPTED');
+    await communities.respondInvitation(member,c.id,invite.invitation.id,'ACCEPTED');
+    const second=await communities.invite(owner,c.id,other);
+    await communities.respondInvitation(other,c.id,second.invitation.id,'DECLINED');
+    const third=await communities.invite(owner,c.id,other);
+    await communities.respondInvitation(owner,c.id,third.invitation.id,'CANCELLED',true);
+    expect((await notices(c)).map(x=>x.group_event.type)).toEqual(['COMMUNITY_CREATED','MEMBER_JOINED']);
+  });
+  test('regular member removal and ban emit one notice only for active membership',async()=>{
+    const c=await create();await communities.join(member,c.id);
+    await communities.memberAction(owner,c.id,member,'remove');
+    expect((await notices(c)).at(-1).group_event).toMatchObject({type:'MEMBER_REMOVED',actorId:owner,memberId:member});
+    await communities.join(member,c.id);await communities.memberAction(owner,c.id,member,'ban');
+    const count=(await notices(c)).length;
+    await communities.memberAction(owner,c.id,member,'ban');
+    await communities.memberAction(owner,c.id,other,'ban');
+    expect(await notices(c)).toHaveLength(count);
+    expect((await notices(c)).filter(x=>x.group_event.type==='MEMBER_REMOVED')).toHaveLength(2);
+  });
+  test('notice journaling failures roll back creation, joins and departures atomically',async()=>{
+    failEvents=true;await expect(create()).rejects.toThrow('outbox unavailable');
+    expect((await pool.query('SELECT * FROM community.communities')).rows).toHaveLength(0);
+    failEvents=false;const c=await create();failEvents=true;
+    await expect(communities.join(member,c.id)).rejects.toThrow('outbox unavailable');
+    expect((await state(c.id)).member_count).toBe(1);expect(await notices(c)).toHaveLength(1);
+    failEvents=false;await communities.join(member,c.id);failEvents=true;
+    await expect(communities.memberAction(member,c.id,member,'leave')).rejects.toThrow('outbox unavailable');
+    expect((await state(c.id)).member_count).toBe(2);expect(await notices(c)).toHaveLength(2);
+  });
+  test.each(['approval','invitation'])('%s acceptance rolls back membership and pending decision when join notice fails',async path=>{
+    const c=await create('APPROVAL');
+    const pending=path==='approval'?await communities.join(member,c.id):await communities.invite(owner,c.id,member);
+    failEvents=true;
+    const decision=()=>path==='approval'?communities.review(owner,c.id,pending.requestId,'ACCEPTED')
+      :communities.respondInvitation(member,c.id,pending.invitation.id,'ACCEPTED');
+    await expect(decision()).rejects.toThrow('outbox unavailable');
+    expect((await state(c.id)).member_count).toBe(1);expect(await notices(c)).toHaveLength(1);
+    const requestId=path==='approval'?pending.requestId:pending.invitation.id;
+    expect((await pool.query('SELECT status FROM community.community_member_request WHERE id=$1',[requestId])).rows[0].status).toBe('PENDING');
+    failEvents=false;await decision();await decision();
+    expect(await notices(c)).toHaveLength(2);
+    await expect(messages.mutate(owner,c.conversationId,(await notices(c))[0].id,'edit',{text:'Cannot edit notice'})).rejects.toMatchObject({statusCode:403});
+  });
   test("name and image changes create SYSTEM notices once with message delivery events",async()=>{
     const c=await create();
     const nextIcon=(await pool.query("INSERT INTO media.assets(uploaded_by,is_public,processing_status,mime_type) VALUES($1,true,'READY','image/png') RETURNING id",[owner])).rows[0].id;
     await communities.update(owner,c.id,{name:"Updated community",iconAssetId:nextIcon});
     await communities.update(owner,c.id,{name:"Updated community",iconAssetId:nextIcon,description:"Description only"});
-    const {rows}=await pool.query("SELECT * FROM chat.chat_messages WHERE conversation_id=$1 ORDER BY created_at,id",[c.conversationId]);
+    const {rows}=await pool.query("SELECT * FROM chat.chat_messages WHERE conversation_id=$1 AND group_event->>'type'<>'COMMUNITY_CREATED' ORDER BY created_at,id",[c.conversationId]);
     expect(rows).toHaveLength(2);
     expect(rows.every(r=>r.message_type==="SYSTEM")).toBe(true);
     expect(rows.map(r=>r.group_event.type)).toEqual(["COMMUNITY_NAME_CHANGED","COMMUNITY_IMAGE_CHANGED"]);
     expect(rows[0].group_event).toMatchObject({communityId:c.id,actorId:owner,previousName:"Community",communityName:"Updated community"});
     expect(rows[1].group_event.imageAssetId).toBe(nextIcon);
-    expect(Number((await pool.query("SELECT COUNT(*) FROM chat.event_outbox WHERE conversation_id=$1 AND event_type='message.created'",[c.conversationId])).rows[0].count)).toBe(2);
+    expect(Number((await pool.query("SELECT COUNT(*) FROM chat.event_outbox WHERE conversation_id=$1 AND event_type='message.created'",[c.conversationId])).rows[0].count)).toBe(3);
     expect((await pool.query("SELECT last_message_id FROM chat.conversations WHERE id=$1",[c.conversationId])).rows[0].last_message_id).toBe(rows[1].id);
   });
   test("promotion, demotion, admin removal and automatic succession create notices",async()=>{
@@ -244,7 +317,7 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     await communities.memberAction(owner,c.id,member,"remove");
     await communities.memberAction(owner,c.id,owner,"leave");
     const {rows}=await pool.query("SELECT group_event FROM chat.chat_messages WHERE conversation_id=$1 ORDER BY created_at,id",[c.conversationId]);
-    expect(rows.map(r=>r.group_event.type)).toEqual(["ADMIN_PROMOTED","ADMIN_DEMOTED","ADMIN_PROMOTED","ADMIN_REMOVED","ADMIN_LEFT","ADMIN_PROMOTED"]);
+    expect(rows.map(r=>r.group_event.type)).toEqual(["COMMUNITY_CREATED","MEMBER_JOINED","MEMBER_JOINED","ADMIN_PROMOTED","ADMIN_DEMOTED","ADMIN_PROMOTED","ADMIN_REMOVED","ADMIN_LEFT","ADMIN_PROMOTED"]);
     expect(rows.at(-1).group_event).toMatchObject({memberId:other,automatic:true});
   });
   test("notice outbox failure rolls back metadata and role changes",async()=>{
@@ -253,7 +326,7 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     await expect(communities.memberAction(owner,c.id,member,"role",{role:"ADMIN"})).rejects.toThrow("outbox unavailable");
     expect((await state(c.id)).name).toBe("Community");
     expect((await pool.query("SELECT role FROM community.community_members WHERE community_id=$1 AND user_id=$2",[c.id,member])).rows[0].role).toBe("MEMBER");
-    expect((await pool.query("SELECT * FROM chat.chat_messages WHERE conversation_id=$1",[c.conversationId])).rows).toHaveLength(0);
+    expect((await pool.query("SELECT group_event->>'type' AS type FROM chat.chat_messages WHERE conversation_id=$1 ORDER BY created_at,id",[c.conversationId])).rows.map(x=>x.type)).toEqual(['COMMUNITY_CREATED','MEMBER_JOINED']);
   });
   test("share URLs are consistent in creation, details and both lists without bypassing membership",async()=>{
     const c=await create("APPROVAL");
@@ -326,7 +399,7 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     await expect(messages.send(member,c.conversationId,{clientMessageId:randomUUID(),text:"No"})).rejects.toMatchObject({statusCode:403});
     await messages.react(member,c.conversationId,sent.message.id,"👍");
     expect((await pool.query("SELECT * FROM chat.message_reactions")).rows).toHaveLength(1);
-    expect((await inbox.list(member,{limit:10,archived:false})).conversations[0]).toMatchObject({canSend:false,unreadCount:1});
+    expect((await inbox.list(member,{limit:10,archived:false})).conversations[0]).toMatchObject({canSend:false,unreadCount:2});
   });
   test('community messages send and edit at 4096 characters with unchanged admin permissions',async()=>{
     const c=await create();await communities.join(member,c.id);
@@ -350,12 +423,15 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     const sent=await messages.send(owner,c.conversationId,{clientMessageId:randomUUID(),assetIds:ids});
     expect(sent.message.assets.map(a=>a.id)).toEqual(ids);
     expect(sent.message.assets.map(a=>a.mimeType)).toEqual(['image/jpeg','video/mp4','image/jpeg','video/mp4','image/jpeg']);
-    expect((await pool.query('SELECT COUNT(*) FROM chat.chat_messages WHERE conversation_id=$1',[c.conversationId])).rows[0].count).toBe('1');
+    expect((await pool.query('SELECT COUNT(*) FROM chat.chat_messages WHERE conversation_id=$1',[c.conversationId])).rows[0].count).toBe('2');
   });
   test("community lists expose personal unread previews without leaking messages to suggestions",async()=>{
     const c=await create();await communities.join(member,c.id);
     const list=async user=>(await communities.list(user,{limit:10},true)).communities[0];
-    expect(await list(member)).toMatchObject({unreadCount:0,lastMessage:null,lastUnreadMessage:null});
+    expect(await list(member)).toMatchObject({unreadCount:1,lastMessage:{type:'SYSTEM'},lastUnreadMessage:{type:'SYSTEM'}});
+    const joined=(await pool.query("SELECT id FROM chat.chat_messages WHERE conversation_id=$1 AND group_event->>'type'='MEMBER_JOINED'",[c.conversationId])).rows[0];
+    await inbox.read(member,c.conversationId,joined.id);
+    await inbox.read(owner,c.conversationId,joined.id);
     const first=(await messages.send(owner,c.conversationId,{clientMessageId:randomUUID(),text:"First"})).message;
     const attachment=(await messages.send(owner,c.conversationId,{clientMessageId:randomUUID(),text:"Attachment preview"})).message;
     await pool.query("UPDATE chat.chat_messages SET message_type='IMAGE',message_content=NULL WHERE id=$1",[attachment.id]);
@@ -378,6 +454,7 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
   });
   test('my communities sort by latest visible message with creation fallback and matching cursor',async()=>{
     const older=await create(),newer=await create();
+    await pool.query("UPDATE chat.chat_messages SET created_at=CASE WHEN conversation_id=$1 THEN '2026-01-01'::timestamp ELSE '2026-01-02'::timestamp END WHERE conversation_id=ANY($2::uuid[])",[older.conversationId,[older.conversationId,newer.conversationId]]);
     await pool.query("UPDATE community.communities SET created_at=CASE WHEN id=$1 THEN '2026-01-01'::timestamp ELSE '2026-01-02'::timestamp END WHERE id=ANY($2::uuid[])",[older.id,[older.id,newer.id]]);
     expect((await communities.list(owner,{limit:10},true)).communities.map(c=>c.id)).toEqual([newer.id,older.id]);
     const sent=await messages.send(owner,older.conversationId,{clientMessageId:randomUUID(),text:'Most recent'});
@@ -460,7 +537,7 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     await expect(communities.update(owner,c.id,{name:"not committed"})).rejects.toThrow("outbox unavailable");
     failEvents=false;expect((await state(c.id)).name).toBe("Community");
     await communities.update(owner,c.id,{description:"new"});
-    expect((await pool.query("SELECT * FROM chat.event_outbox WHERE conversation_id=$1",[c.conversationId])).rows[0].event_type).toBe("conversation.updated");
+    expect((await pool.query("SELECT * FROM chat.event_outbox WHERE conversation_id=$1 AND event_type='conversation.updated'",[c.conversationId])).rows).toHaveLength(1);
   });
   test("empty community archives; deleted community disappears and rejects joins",async()=>{
     const c=await create();await communities.memberAction(owner,c.id,owner,"leave");

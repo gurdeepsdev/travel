@@ -19,7 +19,27 @@ Existing JSON creation with `iconAssetId` and the separate `/communities/images`
 
 Active admins can also PATCH `/communities/{communityId}` with multipart `name`, `description`, `joinType` and `image` (same 10 MiB image limit). All are optional, but at least one field or image is required. Omit unchanged fields; an omitted image or joinType stays unchanged. Image-only and metadata-only updates are supported. JSON PATCH with `iconAssetId`, including `description: null` to clear the description, remains supported. Multipart must not contain `iconAssetId`. The new asset, metadata changes and refresh event commit atomically; replaced images are not deleted because other records may reference them.
 
-Community name/photo changes and admin promotion, demotion, removal or departure create `SYSTEM` chat notices transactionally. Existing history exposes `groupEvent` with `communityId`, `actorId`, `memberId`, `automatic` and type `COMMUNITY_NAME_CHANGED`, `COMMUNITY_IMAGE_CHANGED`, `ADMIN_PROMOTED`, `ADMIN_DEMOTED`, `ADMIN_REMOVED` or `ADMIN_LEFT`. Automatic succession uses `ADMIN_PROMOTED` with `automatic: true`. Unchanged values produce no notice. Notices use existing `chat.updated` / `message.created` delivery, inbox ordering and unread counts; no new endpoint or socket event is required.
+Community creation, member joins/leaves/removals, name/photo changes and admin promotion, demotion, removal or departure create `SYSTEM` chat notices transactionally. Existing history exposes `groupEvent` with `communityId`, `actorId`, `memberId`, `automatic` and type `COMMUNITY_CREATED`, `MEMBER_JOINED`, `MEMBER_LEFT`, `MEMBER_REMOVED`, `COMMUNITY_NAME_CHANGED`, `COMMUNITY_IMAGE_CHANGED`, `ADMIN_PROMOTED`, `ADMIN_DEMOTED`, `ADMIN_REMOVED` or `ADMIN_LEFT`. Automatic succession uses `ADMIN_PROMOTED` with `automatic: true`. Unchanged values produce no notice. Notices use existing `chat.updated` / `message.created` delivery, inbox ordering and unread counts; no new endpoint or socket event is required.
+
+`MEMBER_JOINED` is emitted only when membership becomes active: open joining,
+admin approval of a join request, or recipient acceptance of an invitation.
+Pending/rejected join requests, pending/declined/cancelled invitations and repeated
+successful joins/acceptances do not create join notices. Rejoining after departure
+creates a new join notice. Approval uses the reviewing admin as `actorId` and the
+joining user as `memberId`; open joining and invitation acceptance use the joining
+user for both. Text uses the member's profile name, with username/fallback when
+unavailable. `COMMUNITY_CREATED` uses the creator as actor/member.
+
+Active regular-member leave/removal uses `MEMBER_LEFT`/`MEMBER_REMOVED`; banning
+an active member counts as removal. Banning a nonmember or repeating a ban creates
+no departure notice. Existing `ADMIN_LEFT`/`ADMIN_REMOVED` behavior is retained.
+Creation and membership changes roll back if notice/event journaling fails.
+Notices update the conversation's last message and follow existing SYSTEM-message
+history, unread, immutable-message and access rules. Frontend should render SYSTEM
+text as a centered notice, not an ordinary message bubble; no new API call is needed.
+Creation now supplies an initial SYSTEM last-message preview; joining/departure
+notices can also change ordering and unread counts under existing chat rules.
+No historical backfill, migration, new push notification type or deployment is included.
 
 Both community lists include `unreadCount`, `lastMessage` and `lastUnreadMessage`. Previews contain `id`, `senderId`, `type`, `text`, `deleted`, and UTC `createdAt`; they are null when unavailable. Unread counts include attachments and SYSTEM notices but exclude own, deleted, hidden and already-read messages, matching chat inbox rules. Suggestions never expose chat history: count is zero and both previews are null, and discovery remains creation-time ordered. My communities sort by latest visible message time (creation time for empty chats), descending with community ID as tie-breaker; cursors use the same timestamp. On `chat.updated` and reconnect, refresh the first page without an old cursor and preserve API order. Metadata updates without a chat notice do not change ordering.
 
