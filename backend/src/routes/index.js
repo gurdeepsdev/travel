@@ -5,6 +5,7 @@ import notificationRoutes from "../modules/notifications/notification.routes.js"
 
 import healthRoutes from "./health.routes.js";
 import docsRoutes from "./docs.routes.js";
+import searchRoutes from '../modules/search/search.routes.js';
 import testRoutes from "./test.routes.js";
 import authRoutes from "../modules/auth/auth.routes.js";
 import usersRoutes from "../modules/users/users.routes.js";
@@ -24,6 +25,7 @@ import linguaRoutes
   from "../modules/lingua/lingua.routes.js";
 
 const router = Router();
+router.use('/',searchRoutes);
 router.use("/admin/visit-verifications", visitReviewRoutes);
 router.use("/notifications", notificationRoutes);
 router.use("/chat", chatRoutes);
