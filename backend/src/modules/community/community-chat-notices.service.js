@@ -7,7 +7,10 @@ export async function publishCommunityNotice(client, { communityId, actorId, mem
     FROM users.profiles WHERE user_id=ANY($1::uuid[]) AND deleted_at IS NULL`, [[actorId, memberId]]);
   const name = id => (profiles.find(p => p.user_id === id)?.name ?? 'A member').slice(0, 150);
   const actor = name(actorId), member = name(memberId);
-  const text = type === 'COMMUNITY_NAME_CHANGED' ? `${actor} changed the community name to “${communityName}”.`
+  const text = type === 'COMMUNITY_CREATED' ? `${actor} created the community.`
+    : type === 'MEMBER_JOINED' ? `${member} joined the community.`
+    : type === 'MEMBER_LEFT' ? `${member} left the community.`
+    : type === 'COMMUNITY_NAME_CHANGED' ? `${actor} changed the community name to “${communityName}”.`
     : type === 'COMMUNITY_IMAGE_CHANGED' ? `${actor} changed the community photo.`
     : type === 'ADMIN_PROMOTED' ? (automatic ? `${member} became an admin.` : `${actor} made ${member} an admin.`)
     : type === 'ADMIN_DEMOTED' ? `${actor} removed admin access from ${member}.`
