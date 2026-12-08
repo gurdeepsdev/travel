@@ -32,6 +32,80 @@ tags:
   - name: Itinerary Groups
   - name: Visited City Itineraries
 paths:
+  /explore/search:
+    get:
+      tags: [Explore]
+      summary: Search feed posts, users, cities or places
+      operationId: searchFeed
+      description: >
+        Authenticated read-only search. Select one type (posts by default).
+        Reuses existing post cards; enforces post/profile privacy, connections,
+        either-direction blocks and active/deleted eligibility before pagination.
+        Users expose identity fields only. Cities/places may have null images or
+        coordinates; this does not invoke the image catalog. Search uses exact,
+        prefix, partial/trigram name matching and caption full-text relevance.
+        No semantic search, comments, standalone hashtags, itineraries or communities.
+        Query-bound cursors must be discarded when filters change. Responses are private/no-store.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 100}, description: Trimmed text. Control characters are rejected.}
+        - {name: type, in: query, schema: {type: string, enum: [posts, users, cities, places], default: posts}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+        - {name: cursor, in: query, schema: {type: string, minLength: 1, maxLength: 2048}, description: URL-encoded opaque nextCursor for the same viewer/query/type.}
+      responses:
+        '200':
+          description: Search results in relevance/time/ID order; may be empty.
+          headers:
+            Cache-Control: {schema: {type: string}, description: 'private, no-store'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/SuccessBase'}
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/FeedSearchData'}
+        '400': {description: Invalid query, unsupported parameters or mismatched/malformed cursor.}
+        '401': {description: Authentication required.}
+  /chat/search:
+    get:
+      tags: [Chat]
+      summary: Search accessible conversations or visible message text
+      operationId: searchChat
+      description: >
+        Read-only search using existing conversation membership/block/ban access.
+        Conversation scope matches direct peer names/usernames, group and community
+        names, returning inbox-style cards. Message scope searches full-text terms
+        in ACCEPTED chats only; excludes SYSTEM, deleted, hidden/cleared and
+        blocked-sender messages. Includes plain-text match-focused snippets, sender
+        details and conversation identity. No read receipts, settings, permissions
+        or unread counts are changed. Community member/admin canSend rules remain
+        unchanged. An explicit inaccessible conversation returns 404. This does not
+        add message-centered history loading for older matches. No shared result caching.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 100}}
+        - {name: scope, in: query, schema: {type: string, enum: [conversations, messages], default: conversations}}
+        - {name: conversationId, in: query, schema: {type: string, format: uuid}, description: Only valid with scope=messages.}
+        - {name: archived, in: query, schema: {type: boolean, default: false}, description: False searches nonarchived chats; true searches archived chats.}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+        - {name: cursor, in: query, schema: {type: string, minLength: 1, maxLength: 2048}, description: Opaque cursor bound to viewer/query/scope/conversation/archived filters.}
+      responses:
+        '200':
+          description: Relevance-ranked results with cursor pagination; text/snippet must be rendered as plain text.
+          headers:
+            Cache-Control: {schema: {type: string}, description: 'private, no-store'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/SuccessBase'}
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/ChatSearchData'}
+        '400': {description: Invalid query, conflicting filters or malformed/mismatched cursor.}
+        '401': {description: Authentication required.}
+        '404': {description: Explicit conversation inaccessible (CHAT.CONVERSATION_NOT_FOUND).}
   '/communities/{communityId}/invite-candidates':
     get:
       tags: [Communities]
@@ -7234,6 +7308,152 @@ components:
             requestId: 1e573acd-0633-4c84-b478-634055f390bb
             timestamp: 2026-08-17T05:33:44.704Z
   schemas:
+    SearchPage:
+      type: object
+      required: [hasMore, nextCursor]
+      properties:
+        hasMore: {type: boolean}
+        nextCursor: {type: string, nullable: true}
+    SearchImage:
+      type: object
+      nullable: true
+      required: [id, url, mimeType]
+      properties:
+        id: {type: string, format: uuid}
+        url: {type: string}
+        mimeType: {type: string, nullable: true}
+    SearchUser:
+      type: object
+      required: [userId, username, displayName, isVerified, profilePhoto]
+      properties:
+        userId: {type: string, format: uuid}
+        username: {type: string, nullable: true}
+        displayName: {type: string, nullable: true}
+        isVerified: {type: boolean}
+        profilePhoto: {$ref: '#/components/schemas/SearchImage'}
+    SearchCountry:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        code: {type: string}
+    SearchCity:
+      type: object
+      required: [id, name, officialName, latitude, longitude, country, image]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        officialName: {type: string, nullable: true}
+        latitude: {type: number, nullable: true}
+        longitude: {type: number, nullable: true}
+        country: {$ref: '#/components/schemas/SearchCountry'}
+        image: {$ref: '#/components/schemas/SearchImage'}
+    SearchPlace:
+      type: object
+      required: [id, name, latitude, longitude, city, country, image]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        latitude: {type: number, nullable: true}
+        longitude: {type: number, nullable: true}
+        city:
+          type: object
+          properties:
+            id: {type: string, format: uuid}
+            name: {type: string}
+        country: {$ref: '#/components/schemas/SearchCountry'}
+        image: {$ref: '#/components/schemas/SearchImage'}
+    FeedSearchData:
+      type: object
+      required: [q, type, results, pagination]
+      properties:
+        q: {type: string}
+        type: {type: string, enum: [posts, users, cities, places]}
+        results:
+          type: array
+          description: Item schema depends on the selected type; posts use existing post cards.
+          items:
+            anyOf:
+              - {$ref: '#/components/schemas/CreatePostData/properties/post'}
+              - {$ref: '#/components/schemas/SearchUser'}
+              - {$ref: '#/components/schemas/SearchCity'}
+              - {$ref: '#/components/schemas/SearchPlace'}
+        pagination: {$ref: '#/components/schemas/SearchPage'}
+    SearchConversationIdentity:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        type: {type: string, enum: [direct, group, community]}
+        name: {type: string, nullable: true}
+        groupId: {type: string, format: uuid, nullable: true}
+        communityId: {type: string, format: uuid, nullable: true}
+    SearchConversation:
+      allOf:
+        - {$ref: '#/components/schemas/SearchConversationIdentity'}
+        - type: object
+          properties:
+            conversationId: {type: string, format: uuid}
+            requestStatus: {type: string}
+            requestedBy: {type: string, format: uuid, nullable: true}
+            canSend: {type: boolean}
+            muted: {type: boolean}
+            archived: {type: boolean}
+            unreadCount: {type: integer}
+            eventSequence: {type: string}
+            createdAt: {type: string, format: date-time}
+            updatedAt: {type: string, format: date-time}
+            image: {$ref: '#/components/schemas/SearchImage'}
+            otherUser:
+              type: object
+              nullable: true
+              properties:
+                id: {type: string, format: uuid}
+                username: {type: string, nullable: true}
+                displayName: {type: string, nullable: true}
+                profilePhoto: {$ref: '#/components/schemas/SearchImage'}
+            lastMessage:
+              type: object
+              nullable: true
+              properties:
+                id: {type: string, format: uuid}
+                senderId: {type: string, format: uuid}
+                type: {type: string}
+                text: {type: string, nullable: true}
+                deleted: {type: boolean}
+                createdAt: {type: string, format: date-time}
+    SearchMessage:
+      type: object
+      required: [id, messageId, conversationId, senderId, type, text, snippet, createdAt, sender, conversation]
+      properties:
+        id: {type: string, format: uuid}
+        messageId: {type: string, format: uuid}
+        conversationId: {type: string, format: uuid}
+        senderId: {type: string, format: uuid}
+        type: {type: string}
+        text: {type: string}
+        snippet: {type: string, description: Plain text; never trusted HTML.}
+        createdAt: {type: string, format: date-time}
+        sender:
+          type: object
+          properties:
+            id: {type: string, format: uuid}
+            username: {type: string, nullable: true}
+            displayName: {type: string, nullable: true}
+            profilePhoto: {$ref: '#/components/schemas/SearchImage'}
+        conversation: {$ref: '#/components/schemas/SearchConversationIdentity'}
+    ChatSearchData:
+      type: object
+      required: [q, scope, results, pagination]
+      properties:
+        q: {type: string}
+        scope: {type: string, enum: [conversations, messages]}
+        results:
+          type: array
+          items:
+            anyOf:
+              - {$ref: '#/components/schemas/SearchConversation'}
+              - {$ref: '#/components/schemas/SearchMessage'}
+        pagination: {$ref: '#/components/schemas/SearchPage'}
     VisitedCityDraftMetadata:
       type: object
       additionalProperties: false
