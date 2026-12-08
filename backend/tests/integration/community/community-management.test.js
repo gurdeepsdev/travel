@@ -34,7 +34,9 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
       CREATE TABLE auth.users(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),status text);
       CREATE TABLE auth.sessions(id uuid PRIMARY KEY DEFAULT gen_random_uuid());
       CREATE TABLE media.assets(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),uploaded_by uuid,is_public boolean,deleted_at timestamp,processing_status text,mime_type text,file_size bigint);
-      CREATE TABLE users.profiles(user_id uuid REFERENCES auth.users(id),username text,display_name text,profile_photo_asset_id uuid,deleted_at timestamp);
+      CREATE TABLE users.profiles(user_id uuid REFERENCES auth.users(id),username text,display_name text,profile_photo_asset_id uuid,deleted_at timestamp,is_verified boolean DEFAULT false);
+      CREATE TABLE users.connections(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_low_id uuid REFERENCES auth.users(id),user_high_id uuid REFERENCES auth.users(id),connected_at timestamp DEFAULT clock_timestamp());
       CREATE TABLE users.blocked_users(user_id uuid,blocked_user_id uuid);
       CREATE TABLE groups.groups(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),owner_id uuid,status text,deleted_at timestamp,name text,cover_asset_id uuid);
       CREATE TABLE groups.group_members(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),group_id uuid,user_id uuid,status text);
@@ -65,6 +67,89 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     iconId=(await pool.query("INSERT INTO media.assets(uploaded_by,is_public,processing_status,mime_type) VALUES($1,true,'READY','image/png') RETURNING id",[owner])).rows[0].id;
   });
   afterEach(()=>{delete process.env.NOTIFICATION_PUSH_ENABLED;failNotifications=false;});
+  const connect = async (first, second, time = '2026-12-08 10:00:00.123456') => {
+    const [low,high]=[first,second].sort();
+    return (await pool.query('INSERT INTO users.connections(user_low_id,user_high_id,connected_at) VALUES($1,$2,$3) RETURNING id',[low,high,time])).rows[0].id;
+  };
+  test('invite candidates require active admin membership and reject unavailable communities',async()=>{
+    const c=await create();
+    await expect(communities.listInviteCandidates(member,c.id)).rejects.toMatchObject({statusCode:404,code:'COMMUNITY.NOT_FOUND'});
+    await communities.join(member,c.id);
+    await expect(communities.listInviteCandidates(member,c.id)).rejects.toMatchObject({statusCode:404});
+    await pool.query("UPDATE community.community_members SET status='LEFT' WHERE community_id=$1 AND user_id=$2",[c.id,owner]);
+    await expect(communities.listInviteCandidates(owner,c.id)).rejects.toMatchObject({statusCode:404});
+    await pool.query("UPDATE community.community_members SET status='ACTIVE' WHERE community_id=$1 AND user_id=$2",[c.id,owner]);
+    await pool.query('INSERT INTO community.community_bans(community_id,user_id,banned_user_id) VALUES($1,$2,$3)',[c.id,other,owner]);
+    await expect(communities.listInviteCandidates(owner,c.id)).rejects.toMatchObject({statusCode:404});
+    await pool.query('DELETE FROM community.community_bans WHERE community_id=$1',[c.id]);
+    await pool.query('UPDATE community.communities SET deleted_at=now() WHERE id=$1',[c.id]);
+    await expect(communities.listInviteCandidates(owner,c.id)).rejects.toMatchObject({statusCode:404});
+    await expect(communities.listInviteCandidates(owner,randomUUID())).rejects.toMatchObject({statusCode:404});
+  });
+  test('authorized empty candidate list returns 200 shape and invalid cursor fails',async()=>{
+    const c=await create();
+    expect(await communities.listInviteCandidates(owner,c.id)).toEqual({communityId:c.id,candidates:[],pagination:{hasMore:false,nextCursor:null}});
+    await expect(communities.listInviteCandidates(owner,c.id,{cursor:'invalid'})).rejects.toMatchObject({statusCode:400});
+  });
+  test('statuses reflect pending invitation by any admin and active membership takes precedence',async()=>{
+    const c=await create();await connect(owner,member);await connect(owner,other);
+    await communities.join(other,c.id);await communities.memberAction(owner,c.id,other,'role',{role:'ADMIN'});
+    const invited=await communities.invite(other,c.id,member);
+    const result=await communities.listInviteCandidates(owner,c.id);
+    expect(result.candidates.find(x=>x.userId===member)).toMatchObject({inviteStatus:'INVITATION_SENT',canInvite:false,
+      invitation:{id:invited.invitation.id,status:'PENDING',invitedBy:other,expiresAt:null},profilePhoto:null});
+    expect(result.candidates.find(x=>x.userId===other)).toMatchObject({inviteStatus:'ALREADY_MEMBER',canInvite:false,invitation:null});
+    await communities.respondInvitation(member,c.id,invited.invitation.id,'ACCEPTED');
+    expect((await communities.listInviteCandidates(owner,c.id)).candidates.find(x=>x.userId===member))
+      .toMatchObject({inviteStatus:'ALREADY_MEMBER',canInvite:false,invitation:null});
+  });
+  test.each(['DECLINED','CANCELLED'])('resolved %s invitation permits inviting again',async status=>{
+    const c=await create();await connect(owner,member);
+    await communities.invite(owner,c.id,member);
+    await pool.query('UPDATE community.community_member_request SET status=$2 WHERE community_id=$1',[c.id,status]);
+    expect((await communities.listInviteCandidates(owner,c.id)).candidates[0]).toMatchObject({inviteStatus:'INVITE',canInvite:true,invitation:null});
+  });
+  test('excludes either-direction blocks, inactive/deleted/banned users and nonconnections',async()=>{
+    const c=await create();await connect(owner,member);
+    expect((await communities.listInviteCandidates(owner,c.id)).candidates.map(x=>x.userId)).toEqual([member]);
+    for(const pair of [[owner,member],[member,owner]]){
+      await pool.query('INSERT INTO users.blocked_users VALUES($1,$2)',pair);
+      expect((await communities.listInviteCandidates(owner,c.id)).candidates).toEqual([]);
+      await pool.query('DELETE FROM users.blocked_users');
+    }
+    await pool.query("UPDATE auth.users SET status='INACTIVE' WHERE id=$1",[member]);
+    expect((await communities.listInviteCandidates(owner,c.id)).candidates).toEqual([]);
+    await pool.query("UPDATE auth.users SET status='ACTIVE' WHERE id=$1",[member]);
+    await pool.query('UPDATE users.profiles SET deleted_at=now() WHERE user_id=$1',[member]);
+    expect((await communities.listInviteCandidates(owner,c.id)).candidates).toEqual([]);
+    await pool.query('UPDATE users.profiles SET deleted_at=null WHERE user_id=$1',[member]);
+    await pool.query('INSERT INTO community.community_bans(community_id,user_id,banned_user_id) VALUES($1,$2,$3)',[c.id,owner,member]);
+    expect((await communities.listInviteCandidates(owner,c.id)).candidates).toEqual([]);
+  });
+  test('cursor pagination preserves microseconds and equal-time UUID ordering without duplicates',async()=>{
+    const c=await create();await connect(owner,member);await connect(owner,other);
+    const first=await communities.listInviteCandidates(owner,c.id,{limit:1});
+    expect(first.pagination.hasMore).toBe(true);
+    const second=await communities.listInviteCandidates(owner,c.id,{limit:1,cursor:first.pagination.nextCursor});
+    expect(new Set([...first.candidates,...second.candidates].map(x=>x.userId))).toEqual(new Set([member,other]));
+    expect(second.pagination).toEqual({hasMore:false,nextCursor:null});
+    await pool.query("UPDATE users.connections SET connected_at='2026-12-08 10:00:00.123457' WHERE user_low_id=$1 OR user_high_id=$1",[member]);
+    const precise=await communities.listInviteCandidates(owner,c.id,{limit:1});
+    expect(precise.candidates[0].userId).toBe(member);
+    expect((await communities.listInviteCandidates(owner,c.id,{limit:1,cursor:precise.pagination.nextCursor})).candidates[0].userId).toBe(other);
+  });
+  test('profile photo mapping and listing are read-only',async()=>{
+    const c=await create();await connect(owner,member);
+    await pool.query("UPDATE media.assets SET storage_provider='local',storage_key='profile/test.png' WHERE id=$1",[iconId]);
+    await pool.query('UPDATE users.profiles SET profile_photo_asset_id=$1,is_verified=true WHERE user_id=$2',[iconId,member]);
+    const before=(await pool.query('SELECT count(*) FROM notification.event_outbox')).rows;
+    const candidate=(await communities.listInviteCandidates(owner,c.id)).candidates[0];
+    expect(candidate).toMatchObject({userId:member,isVerified:true,profilePhoto:{assetId:iconId,url:`/api/v1/media/assets/${iconId}/content`,mimeType:'image/png'}});
+    expect((await pool.query('SELECT count(*) FROM notification.event_outbox')).rows).toEqual(before);
+    expect((await pool.query('SELECT count(*) FROM community.community_member_request WHERE community_id=$1',[c.id])).rows[0].count).toBe('0');
+    await pool.query('UPDATE media.assets SET deleted_at=now() WHERE id=$1',[iconId]);
+    expect((await communities.listInviteCandidates(owner,c.id)).candidates[0].profilePhoto).toBeNull();
+  });
   test('new community invitation notifies recipient once with current actor and invitation navigation',async()=>{
     const c=await create('APPROVAL');
     const first=await communities.invite(owner,c.id,member);await communities.invite(owner,c.id,member);

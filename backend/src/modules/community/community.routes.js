@@ -12,6 +12,7 @@ router.post('/communities', Auth.authenticate, createCommunity);
 router.get('/communities', Auth.authenticate, validate(V.listing), handle((s,u,v) => s.list(u,v.query), 'Communities fetched successfully.'));
 router.get('/users/me/communities', Auth.authenticate, validate(V.listing), handle((s,u,v) => s.list(u,v.query,true), 'My communities fetched successfully.'));
 router.get('/users/me/community-invitations', Auth.authenticate, validate(V.myInvitations), handle((s,u,v) => s.listInvitations(u,v.query), 'Community invitations fetched successfully.'));
+router.get('/communities/:communityId/invite-candidates', Auth.authenticate, validate(V.inviteCandidates), handle((s,u,v) => s.listInviteCandidates(u,v.params.communityId,v.query), 'Community invite candidates fetched successfully.'));
 router.post('/communities/:communityId/invitations', Auth.authenticate, validate(V.invite), handle((s,u,v) => s.invite(u,v.params.communityId,v.body.userId), 'Community invitation created or fetched successfully.'));
 router.get('/communities/:communityId/invitations', Auth.authenticate, validate(V.invitations), handle((s,u,v) => s.listInvitations(u,v.query,v.params.communityId), 'Community invitations fetched successfully.'));
 router.patch('/communities/:communityId/invitations/:invitationId', Auth.authenticate, validate(V.invitationDecision), handle((s,u,v) => s.respondInvitation(u,v.params.communityId,v.params.invitationId,v.body.status), 'Community invitation updated successfully.'));
