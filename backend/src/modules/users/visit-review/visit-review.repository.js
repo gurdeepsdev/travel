@@ -28,7 +28,7 @@ class VisitReviewRepository {
     return rows;
   }
   async detail(targetType,id){return (await Database.query(`${submissions} ${projection} WHERE s.target_type=$1 AND s.id=$2`,[targetType,id])).rows[0]??null;}
-  async review({targetType,id,reviewerId,input}){
+  async review({targetType,id,reviewerId,input,dashboardReviewer}){
     return Database.transaction(async client=>{
       const table=targetType==='CITY'?'users.collection':'users.visited_places';
       // Serialize all city/place decisions for the same collection, including competing approvals.
@@ -60,6 +60,8 @@ class VisitReviewRepository {
       }
       const audit=(await client.query(`INSERT INTO users.visit_verification_reviews(target_type,submission_id,evidence_asset_id,user_id,reviewer_id,decision,reason)
         VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,created_at`,[targetType,id,input.evidenceAssetId,row.user_id,reviewerId,input.decision,input.reason??null])).rows[0];
+      if(dashboardReviewer)await client.query(`UPDATE users.visit_verification_reviews
+        SET dashboard_issuer=$2,dashboard_user_id=$3 WHERE id=$1`,[audit.id,dashboardReviewer.issuer,dashboardReviewer.userId]);
       const review={decision:input.decision,reason:input.reason??null,reviewedAt:audit.created_at,
         ...(input.decision==='VERIFIED'&&(input.iconAssetId||collection.review_details?.review?.iconAssetId)?{iconAssetId:icon.id}:{})};
       if(targetType==='PLACE')await client.query(`UPDATE users.visited_places SET verification_status=$2,

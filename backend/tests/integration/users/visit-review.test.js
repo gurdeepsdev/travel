@@ -5,11 +5,12 @@ import pg from 'pg';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {userInfo} from 'node:os';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,generateKeyPairSync} from 'node:crypto';
+import jwt from 'jsonwebtoken';
 let directory,pool,admin,user,city,icon,evidence,submission,place;
-let failAudit=false;
+let failAudit=false,failDashboardAudit=false;
 const db={query:(...args)=>pool.query(...args),transaction:async fn=>{
-  const c=await pool.connect();try{await c.query('BEGIN');const result=await fn({query:(sql,args)=>{if(failAudit&&sql.includes('INSERT INTO users.visit_verification_reviews'))throw Error('audit failed');return c.query(sql,args);}});await c.query('COMMIT');return result;}catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}
+  const c=await pool.connect();try{await c.query('BEGIN');const result=await fn({query:(sql,args)=>{if(failAudit&&sql.includes('INSERT INTO users.visit_verification_reviews'))throw Error('audit failed');if(failDashboardAudit&&sql.includes('SET dashboard_issuer'))throw Error('dashboard audit failed');return c.query(sql,args);}});await c.query('COMMIT');return result;}catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}
 }};
 jest.unstable_mockModule('../../../src/database/database-manager.js',()=>({default:db}));
 jest.unstable_mockModule('../../../src/middleware/auth.middleware.js',()=>({default:{authenticate:(req,res,next)=>{
@@ -19,9 +20,13 @@ const media=jest.fn().mockResolvedValue({asset:{mime_type:'image/jpeg'},filePath
 jest.unstable_mockModule('../../../src/modules/media/media.service.js',()=>({default:{getLocalAssetContent:media}}));
 const {default:routes}=await import('../../../src/modules/users/visit-review/visit-review.routes.js');
 const {default:repo}=await import('../../../src/modules/users/visit-review/visit-review.repository.js');
+const {default:dashboardRoutes}=await import('../../../src/modules/users/visit-review/dashboard.routes.js');
+const {requestDigest}=await import('../../../src/modules/users/visit-review/dashboard-auth.js');
+const dashboardKeys=generateKeyPairSync('rsa',{modulusLength:2048}),dashboardId='7';
 const {default:userRepo}=await import('../../../src/modules/users/repositories/visited-places.repository.js');
 const {default:mapper}=await import('../../../src/modules/users/mappers/visited-places.mapper.js');
 const app=express();app.use(express.json());app.use('/admin/visit-verifications',routes);
+app.use('/api/v1/integrations/dashboard/visit-verifications',dashboardRoutes);
 app.use((error,_req,res,_next)=>res.status(error.statusCode??500).json({code:error.code??'INTERNAL'}));
 const api=(method,path='',body,actor=admin)=>{const req=request(app)[method](`/admin/visit-verifications${path}`);if(actor)req.set('Authorization',`Bearer ${actor}`);return body?req.send(body):req;};
 const review=(decision='VERIFIED',extra={})=>({decision,evidenceAssetId:evidence,...extra});
@@ -42,7 +47,7 @@ async function profileCollections(){
     execFileSync('pg_ctl',['-D',`${directory}/data`,'-l',`${directory}/pg.log`,'-o',`-k ${directory} -h ''`,'-w','start'],{stdio:'pipe'});
     pool=new pg.Pool({host:directory,user:userInfo().username,database:'postgres'});
     await pool.query(`CREATE SCHEMA auth;CREATE SCHEMA users;CREATE SCHEMA poi;CREATE SCHEMA media;
-      CREATE TABLE auth.users(id uuid PRIMARY KEY);
+      CREATE TABLE auth.users(id uuid PRIMARY KEY,status text DEFAULT 'ACTIVE');
       CREATE TABLE users.profiles(user_id uuid,username text,display_name text);
       CREATE TABLE media.assets(id uuid PRIMARY KEY,uploaded_by uuid,mime_type text,is_public boolean,deleted_at timestamptz,storage_provider text DEFAULT 'local',storage_key text,original_filename text,extension text,file_size bigint,bucket text);
       CREATE TABLE poi.countries(id uuid PRIMARY KEY,name text);
@@ -51,15 +56,17 @@ async function profileCollections(){
       CREATE TABLE users.collection(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),user_id uuid,city_id uuid,collections_name text,icon_asset_id uuid,verification_asset_id uuid,verification_status boolean DEFAULT false,is_preference boolean DEFAULT false,visited_at timestamptz DEFAULT now(),created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),UNIQUE(user_id,city_id));
       CREATE TABLE users.visited_places(id uuid PRIMARY KEY,user_id uuid,place_id uuid,collections_id uuid,verification_asset_id uuid,verification_status text,verification_details jsonb DEFAULT '{}',created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),visited_at timestamptz DEFAULT now(),visit_source text);`);
     await pool.query(readFileSync(new URL('../../../src/database/migrations/095_visit_verification_reviews.sql',import.meta.url),'utf8'));
+    const dashboardMigration=readFileSync(new URL('../../../src/database/migrations/099_dashboard_visit_review_identity.sql',import.meta.url),'utf8');
+    await pool.query(dashboardMigration);await pool.query(dashboardMigration);
     const limits=readFileSync(new URL('../../../src/database/migrations/052_upgrade_visited_place_verification.sql',import.meta.url),'utf8');
     await pool.query(limits.slice(limits.indexOf('CREATE OR REPLACE FUNCTION\n  users.enforce_collection_preference_limit()'),limits.indexOf('COMMENT ON COLUMN')));
   },30000);
   afterAll(async()=>{delete process.env.VISIT_REVIEW_ADMIN_USER_IDS;await pool?.end();if(directory){try{execFileSync('pg_ctl',['-D',`${directory}/data`,'-m','fast','-w','stop'],{stdio:'pipe'});}finally{rmSync(directory,{recursive:true,force:true});}}});
   beforeEach(async()=>{
-    failAudit=false;media.mockClear();await pool.query('TRUNCATE users.visit_verification_reviews,users.visited_places,users.collection,users.profiles,poi.places,poi.cities,poi.countries,media.assets,auth.users CASCADE');
+    failAudit=false;failDashboardAudit=false;media.mockClear();await pool.query('TRUNCATE users.visit_verification_reviews,users.visited_places,users.collection,users.profiles,poi.places,poi.cities,poi.countries,media.assets,auth.users CASCADE');
     [admin,user,city,icon,evidence,submission,place]=Array.from({length:7},randomUUID);
     process.env.VISIT_REVIEW_ADMIN_USER_IDS=admin;
-    await pool.query('INSERT INTO auth.users VALUES($1),($2)',[admin,user]);
+    await pool.query('INSERT INTO auth.users(id) VALUES($1),($2)',[admin,user]);
     await pool.query("INSERT INTO users.profiles VALUES($1,'param','Param')",[user]);
     await pool.query("INSERT INTO poi.countries VALUES($1,'India')",[city]);
     await pool.query("INSERT INTO media.assets(id,uploaded_by,mime_type,is_public) VALUES($1,$2,'image/png',true),($3,$4,'image/jpeg',false)",[icon,admin,evidence,user]);
@@ -74,6 +81,53 @@ async function profileCollections(){
     }
     delete process.env.VISIT_REVIEW_ADMIN_USER_IDS;expect((await api('get')).status).toBe(403);
     process.env.VISIT_REVIEW_ADMIN_USER_IDS=`${admin},invalid`;expect((await api('get')).status).toBe(403);expect(media).not.toHaveBeenCalled();
+  });
+  async function dashboardCall(method,path='',body,{signBody=body}={}){
+    const url='/api/v1/integrations/dashboard/visit-verifications'+path;
+    const token=jwt.sign({type:'visit-review-service',role:'admin',scope:'visit-review:read visit-review:write',
+      requestHash:requestDigest({method:method.toUpperCase(),originalUrl:url,body:signBody})},dashboardKeys.privateKey,
+      {algorithm:'RS256',issuer:'test-dashboard',audience:'artictern-visit-review',subject:dashboardId,expiresIn:60,jwtid:randomUUID()});
+    const req=request(app)[method](url).set('Authorization',`Bearer ${token}`);return body?req.send(body):req;
+  }
+  async function mapDashboard(){
+    process.env.VISIT_REVIEW_DASHBOARD_ISSUER='test-dashboard';
+    process.env.VISIT_REVIEW_DASHBOARD_PUBLIC_KEY=dashboardKeys.publicKey.export({type:'spki',format:'pem'});
+    await pool.query('INSERT INTO users.visit_review_dashboard_reviewers(issuer,dashboard_user_id,backend_user_id) VALUES($1,$2,$3)',['test-dashboard',dashboardId,admin]);
+  }
+  test('dashboard service token grants mapped list/detail/evidence only and records real dashboard reviewer in audit',async()=>{
+    await mapDashboard();
+    const list=await dashboardCall('get','?status=PENDING&limit=20');expect(list.status).toBe(200);
+    expect(list.body.data.verifications[0].evidence.url).toBe(`/api/v1/integrations/dashboard/visit-verifications/CITY/${submission}/evidence`);
+    expect((await dashboardCall('get',`/CITY/${submission}`)).status).toBe(200);
+    expect((await dashboardCall('get',`/CITY/${submission}/evidence`)).status).toBe(200);
+    expect((await dashboardCall('post',`/CITY/${submission}/review`,review())).status).toBe(200);
+    const audit=(await pool.query('SELECT * FROM users.visit_verification_reviews')).rows[0];
+    expect(audit).toMatchObject({reviewer_id:admin,dashboard_issuer:'test-dashboard',dashboard_user_id:dashboardId,decision:'VERIFIED'});
+    expect((await dashboardCall('post',`/CITY/${submission}/review`,review())).body.data.updated).toBe(false);
+    expect((await pool.query('SELECT * FROM users.visit_verification_reviews')).rows).toHaveLength(1);
+  });
+  test('dashboard mapping, allowlist and active account remain mandatory and disabled mappings deny access',async()=>{
+    await mapDashboard();await pool.query('UPDATE users.visit_review_dashboard_reviewers SET is_active=false');
+    expect((await dashboardCall('get')).status).toBe(403);
+    await pool.query('UPDATE users.visit_review_dashboard_reviewers SET is_active=true');
+    await pool.query("UPDATE auth.users SET status='INACTIVE' WHERE id=$1",[admin]);
+    expect((await dashboardCall('get')).status).toBe(403);
+    await pool.query("UPDATE auth.users SET status='ACTIVE' WHERE id=$1",[admin]);delete process.env.VISIT_REVIEW_ADMIN_USER_IDS;
+    expect((await dashboardCall('get')).status).toBe(403);
+  });
+  test('mapped self-review and tampered decision denied without audit or badge mutation',async()=>{
+    await mapDashboard();
+    expect((await dashboardCall('post',`/CITY/${submission}/review`,review('REJECTED',{reason:'Not valid'}),{signBody:review()})).status).toBe(401);
+    await pool.query('UPDATE users.visit_review_dashboard_reviewers SET backend_user_id=$1',[user]);process.env.VISIT_REVIEW_ADMIN_USER_IDS=user;
+    expect((await dashboardCall('post',`/CITY/${submission}/review`,review())).status).toBe(403);
+    expect((await pool.query('SELECT * FROM users.visit_verification_reviews')).rows).toHaveLength(0);
+    expect((await pool.query('SELECT verification_status FROM users.collection WHERE id=$1',[submission])).rows[0].verification_status).toBe(false);
+  });
+  test('external reviewer audit failure rolls back the review decision',async()=>{
+    await mapDashboard();failDashboardAudit=true;
+    expect((await dashboardCall('post',`/CITY/${submission}/review`,review())).status).toBe(500);
+    expect((await pool.query('SELECT * FROM users.visit_verification_reviews')).rows).toHaveLength(0);
+    expect((await pool.query('SELECT verification_status FROM users.collection WHERE id=$1',[submission])).rows[0].verification_status).toBe(false);
   });
   test('queue/detail show private evidence URL without storage keys and evidence delivery uses submission owner',async()=>{
     const list=await api('get');expect(list.status).toBe(200);expect(list.body.data.verifications).toHaveLength(1);
