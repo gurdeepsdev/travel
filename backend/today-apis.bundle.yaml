@@ -32,6 +32,124 @@ tags:
   - name: Itinerary Groups
   - name: Visited City Itineraries
 paths:
+  '/integrations/dashboard/visit-verifications':
+    get:
+      tags: [Visit Review Administration]
+      operationId: listDashboardVisitReviews
+      summary: List review submissions via dashboard service
+      description: >
+        Server-to-server only. Requires configured RS256 service assertion bound to
+        this method/path/query/body, issuer and artictern-visit-review audience.
+        Dashboard browser uses its own backend /api/visit-verifications proxy and
+        existing dashboard login, never this endpoint directly. An active mapped
+        backend reviewer must remain in VISIT_REVIEW_ADMIN_USER_IDS. Self-review,
+        stale evidence, public-icon ownership and decision checks are unchanged.
+        Dashboard issuer/user ID is audited with the backend reviewer atomically.
+        No dashboard/mobile token, signing key or public evidence URL is exposed.
+      security: [{dashboardServiceAuth: []}]
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [PENDING, VERIFIED, REJECTED], default: PENDING}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+        - {name: cursor, in: query, schema: {type: string, maxLength: 1000}}
+      responses:
+        '200': {description: Same success envelope as the corresponding original admin visit-review endpoint; integration evidence URLs are private.}
+        '400': {description: Invalid parameters or body.}
+        '401': {description: Invalid, expired or request-mismatched service token.}
+        '403': {description: Inactive/unmapped/nonallowlisted reviewer or self-review attempt.}
+        '404': {description: Submission or evidence unavailable.}
+        '409': {description: Existing review decision/evidence/icon conflict.}
+        '503': {description: Dashboard integration not configured or evidence unavailable.}
+  '/integrations/dashboard/visit-verifications/{targetType}/{verificationId}':
+    parameters:
+      - {$ref: '#/components/parameters/VisitReviewTargetType'}
+      - {$ref: '#/components/parameters/VisitReviewId'}
+    get:
+      tags: [Visit Review Administration]
+      operationId: getDashboardVisitReview
+      summary: Get review details via dashboard service
+      description: >
+        Server-to-server only. Requires configured RS256 service assertion bound to
+        this method/path/query/body, issuer and artictern-visit-review audience.
+        Dashboard browser uses its own backend /api/visit-verifications proxy and
+        existing dashboard login, never this endpoint directly. An active mapped
+        backend reviewer must remain in VISIT_REVIEW_ADMIN_USER_IDS. Self-review,
+        stale evidence, public-icon ownership and decision checks are unchanged.
+        Dashboard issuer/user ID is audited with the backend reviewer atomically.
+        No dashboard/mobile token, signing key or public evidence URL is exposed.
+      security: [{dashboardServiceAuth: []}]
+      responses:
+        '200': {description: Same success envelope as the corresponding original admin visit-review endpoint; integration evidence URLs are private.}
+        '400': {description: Invalid parameters or body.}
+        '401': {description: Invalid, expired or request-mismatched service token.}
+        '403': {description: Inactive/unmapped/nonallowlisted reviewer or self-review attempt.}
+        '404': {description: Submission or evidence unavailable.}
+        '409': {description: Existing review decision/evidence/icon conflict.}
+        '503': {description: Dashboard integration not configured or evidence unavailable.}
+  '/integrations/dashboard/visit-verifications/{targetType}/{verificationId}/evidence':
+    parameters:
+      - {$ref: '#/components/parameters/VisitReviewTargetType'}
+      - {$ref: '#/components/parameters/VisitReviewId'}
+    get:
+      tags: [Visit Review Administration]
+      operationId: getDashboardVisitEvidence
+      summary: Preview private evidence via dashboard service
+      description: >
+        Server-to-server only. Requires configured RS256 service assertion bound to
+        this method/path/query/body, issuer and artictern-visit-review audience.
+        Dashboard browser uses its own backend /api/visit-verifications proxy and
+        existing dashboard login, never this endpoint directly. An active mapped
+        backend reviewer must remain in VISIT_REVIEW_ADMIN_USER_IDS. Self-review,
+        stale evidence, public-icon ownership and decision checks are unchanged.
+        Dashboard issuer/user ID is audited with the backend reviewer atomically.
+        No dashboard/mobile token, signing key or public evidence URL is exposed.
+      security: [{dashboardServiceAuth: []}]
+      responses:
+        '200': {description: Private image bytes with no-store caching.}
+        '400': {description: Invalid parameters or body.}
+        '401': {description: Invalid, expired or request-mismatched service token.}
+        '403': {description: Inactive/unmapped/nonallowlisted reviewer or self-review attempt.}
+        '404': {description: Submission or evidence unavailable.}
+        '409': {description: Existing review decision/evidence/icon conflict.}
+        '503': {description: Dashboard integration not configured or evidence unavailable.}
+  '/integrations/dashboard/visit-verifications/{targetType}/{verificationId}/review':
+    parameters:
+      - {$ref: '#/components/parameters/VisitReviewTargetType'}
+      - {$ref: '#/components/parameters/VisitReviewId'}
+    post:
+      tags: [Visit Review Administration]
+      operationId: reviewDashboardVisit
+      summary: Review submission via mapped dashboard reviewer
+      description: >
+        Server-to-server only. Requires configured RS256 service assertion bound to
+        this method/path/query/body, issuer and artictern-visit-review audience.
+        Dashboard browser uses its own backend /api/visit-verifications proxy and
+        existing dashboard login, never this endpoint directly. An active mapped
+        backend reviewer must remain in VISIT_REVIEW_ADMIN_USER_IDS. Self-review,
+        stale evidence, public-icon ownership and decision checks are unchanged.
+        Dashboard issuer/user ID is audited with the backend reviewer atomically.
+        No dashboard/mobile token, signing key or public evidence URL is exposed.
+      security: [{dashboardServiceAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, evidenceAssetId]
+              properties:
+                decision: {type: string, enum: [VERIFIED, REJECTED]}
+                evidenceAssetId: {type: string, format: uuid}
+                reason: {type: string, minLength: 1, maxLength: 1000, description: Required for rejection}
+                iconAssetId: {type: string, format: uuid, description: Public image owned by mapped backend reviewer; approval only}
+      responses:
+        '200': {description: Same success envelope as the corresponding original admin visit-review endpoint; integration evidence URLs are private.}
+        '400': {description: Invalid parameters or body.}
+        '401': {description: Invalid, expired or request-mismatched service token.}
+        '403': {description: Inactive/unmapped/nonallowlisted reviewer or self-review attempt.}
+        '404': {description: Submission or evidence unavailable.}
+        '409': {description: Existing review decision/evidence/icon conflict.}
+        '503': {description: Dashboard integration not configured or evidence unavailable.}
   /explore/search:
     get:
       tags: [Explore]
@@ -8483,6 +8601,11 @@ paths:
           $ref: '#/components/responses/Unauthorized'
 components:
   securitySchemes:
+    dashboardServiceAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: RS256 service JWT
+      description: Server-only short-lived request-bound dashboard assertion, not a browser or mobile access token.
     bearerAuth:
       type: http
       scheme: bearer
