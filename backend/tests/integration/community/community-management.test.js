@@ -574,6 +574,25 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     expect((await communities.list(member,{limit:10})).communities).toHaveLength(0);
     expect((await communities.list(member,{limit:10},true)).communities.map(x=>x.id)).toEqual([c.id]);
   });
+  test('suggestions expose only the viewer pending JOIN request, not invitations or other users',async()=>{
+    const c=await create('APPROVAL');
+    const suggestion=async user=>(await communities.list(user,{limit:10})).communities.find(x=>x.id===c.id);
+    expect(await suggestion(member)).toMatchObject({joinRequestStatus:null,joinRequestId:null});
+    const request=await communities.join(member,c.id);
+    expect(await suggestion(member)).toMatchObject({joinRequestStatus:'PENDING',joinRequestId:request.requestId});
+    expect(await suggestion(other)).toMatchObject({joinRequestStatus:null,joinRequestId:null});
+    await communities.invite(owner,c.id,other);
+    expect(await suggestion(other)).toMatchObject({joinRequestStatus:null,joinRequestId:null});
+    expect((await communities.get(member,c.id)).community).not.toHaveProperty('joinRequestStatus');
+    expect((await communities.list(owner,{limit:10},true)).communities[0]).not.toHaveProperty('joinRequestId');
+  });
+  test.each(['REJECTED','CANCELLED'])('suggestions clear %s request and expose a new pending retry',async status=>{
+    const c=await create('APPROVAL'),request=await communities.join(member,c.id);
+    await communities.review(status==='CANCELLED'?member:owner,c.id,request.requestId,status,status==='CANCELLED');
+    expect((await communities.list(member,{limit:10})).communities[0]).toMatchObject({joinRequestStatus:null,joinRequestId:null});
+    const retry=await communities.join(member,c.id);
+    expect((await communities.list(member,{limit:10})).communities[0]).toMatchObject({joinRequestStatus:'PENDING',joinRequestId:retry.requestId});
+  });
   test.each(["leave","remove"])("%s restores suggestions but not active membership",async action=>{
     const c=await create();await communities.join(member,c.id);
     await communities.memberAction(action==="leave"?member:owner,c.id,member,action);

@@ -203,9 +203,14 @@ class CommunityRepository {
     const position = decodeCursor(cursor);
     const { rows } = await Database.query(`SELECT c.*,COALESCE(latest.created_at,c.created_at)::text AS cursor_time,m.role AS viewer_role,
       a.mime_type AS icon_mime_type,v.id AS conversation_id,
+      pending_join.id AS join_request_id,
       COALESCE(unread.unread_count,0)::int AS unread_count,
       latest.message AS last_message,unread.message AS last_unread_message FROM community.communities c
       LEFT JOIN community.community_members m ON m.community_id=c.id AND m.user_id=$1 AND upper(m.status)='ACTIVE'
+      LEFT JOIN LATERAL (SELECT r.id FROM community.community_member_request r
+        WHERE NOT $2::boolean AND r.community_id=c.id AND r.request_by=$1
+          AND r.request_type='JOIN' AND r.status='PENDING'
+        ORDER BY r.created_at DESC,r.id DESC LIMIT 1) pending_join ON TRUE
       LEFT JOIN media.assets a ON a.id=c.icon_asset_id AND a.deleted_at IS NULL
       LEFT JOIN chat.conversations v ON v.community_id=c.id AND v.deleted_at IS NULL AND m.id IS NOT NULL
       LEFT JOIN chat.conversation_settings settings ON settings.conversation_id=v.id AND settings.user_id=$1
@@ -225,7 +230,10 @@ class CommunityRepository {
       AND ($4::timestamp IS NULL OR (COALESCE(latest.created_at,c.created_at),c.id)<($4::timestamp,$5::uuid))
       ORDER BY COALESCE(latest.created_at,c.created_at) DESC,c.id DESC LIMIT $6`,
     [userId, mine, search ?? null, position?.createdAt ?? null, position?.id ?? null, limit + 1]);
-    const result = pageResult(rows, limit, row => ({ ...map(row), unreadCount: Number(row.unread_count ?? 0),
+    const result = pageResult(rows, limit, row => ({ ...map(row),
+      ...(!mine ? { joinRequestStatus: row.join_request_id ? 'PENDING' : null,
+        joinRequestId: row.join_request_id ?? null } : {}),
+      unreadCount: Number(row.unread_count ?? 0),
       lastMessage: row.last_message ?? null, lastUnreadMessage: row.last_unread_message ?? null }));
     return { communities: result.items, pagination: result.pagination };
   }

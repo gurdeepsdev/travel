@@ -25,7 +25,12 @@ import groupsRoutes
 import linguaRoutes
   from "../modules/lingua/lingua.routes.js";
 
+import {appRouter as accountDeletionApp,createAdminRouter as accountDeletionAdmin} from '../modules/users/account-deletion/account-deletion.routes.js';
+import {authenticateAccountDeletionDashboard} from '../modules/users/account-deletion/dashboard-auth.js';
 const router = Router();
+router.use('/users/me/account-deletion-requests',accountDeletionApp);
+router.use('/admin/account-deletion-requests',accountDeletionAdmin());
+router.use('/integrations/dashboard/account-deletion-requests',accountDeletionAdmin(authenticateAccountDeletionDashboard));
 router.use('/',searchRoutes);
 router.use('/integrations/dashboard/visit-verifications',dashboardVisitReviewRoutes);
 router.use("/admin/visit-verifications", visitReviewRoutes);

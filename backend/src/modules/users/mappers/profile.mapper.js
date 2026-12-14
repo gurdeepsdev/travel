@@ -28,6 +28,10 @@ class ProfileMapper {
             displayName: profile.display_name ?? null,
       bio: profile.bio ?? null,
 
+      email: profile.email ?? null,
+      emailVerified: Boolean(profile.email && profile.email_verified_at),
+      emailVerifiedAt: profile.email_verified_at ?? null,
+
       profilePhoto: this.#mapMedia(profile, "profile_photo"),
 
       // Your current DB does not contain cover_photo_asset_id.

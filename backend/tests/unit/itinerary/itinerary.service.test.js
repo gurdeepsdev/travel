@@ -19,6 +19,8 @@ const repositoryMock = {
   softDeleteOwned: jest.fn(),
   updateOwnedName: jest.fn(),
 };
+const cityImages=jest.fn(async()=>new Map());
+jest.unstable_mockModule('../../../src/modules/itinerary/itinerary-city-images.js',()=>({resolveItineraryCityImages:cityImages}));
 
 jest.unstable_mockModule(
   "../../../src/modules/itinerary/itinerary.repository.js",
@@ -56,6 +58,23 @@ describe("ItineraryService", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    cityImages.mockResolvedValue(new Map());
+  });
+  test.each([false,true])('list cityImage is additive and preserves pagination and access filtering; completed=%s',async completed=>{
+    const row={id:ITINERARY_ID,created_by:USER_ID,title:'Trip',itinerary_json:{city_id:'delhi'},
+      created_at:'2026-12-14T00:00:00Z',cursor_created_at:'2026-12-14 00:00:00.123456'};
+    const image={id:'city',url:'https://media.artictern.com/city.webp',mimeType:'image/webp'};
+    repositoryMock.listOwned.mockResolvedValue({rows:[row],hasMore:true,lastRow:row});
+    cityImages.mockResolvedValue(new Map([[ITINERARY_ID,image]]));
+    const result=await ItineraryService[completed?'listCompletedItineraries':'listItineraries']({userId:USER_ID,limit:1});
+    expect(result.itineraries[0]).toMatchObject({id:ITINERARY_ID,ownerId:USER_ID,itineraryJson:row.itinerary_json,cityImage:image});
+    expect(result.pagination).toEqual({hasMore:true,nextCursor:expect.any(String)});
+    expect(repositoryMock.listOwned).toHaveBeenCalledWith({userId:USER_ID,limit:1,cursor:null,tripStatus:completed?'COMPLETED':null});
+    expect(cityImages).toHaveBeenCalledWith([row]);
+    cityImages.mockResolvedValue(new Map());
+    const missing=await ItineraryService.listItineraries({userId:USER_ID,limit:1});
+    expect(missing.itineraries[0].cityImage).toBeNull();expect(missing.pagination).toEqual(result.pagination);
+    expect(row).not.toHaveProperty('cityImage');
   });
 
   test(

@@ -9,6 +9,7 @@ beforeEach(()=>{
   redis={status:'ready',get:jest.fn(async key=>read(key)),set:jest.fn(async(key,v,_px,ms,_nx)=>{
     if(read(key)!==null)return null;entries.set(key,{value:v,until:clock+ms});return 'OK';
   }),eval:jest.fn(async(_script,count,...args)=>{
+    if(_script.includes('PTTL'))return [await redis.get(args[0]),entries.get(args[0])?.until-clock||90000];
     if(read(args[0])!==args[count])return 0;
     if(count===2)entries.set(args[1],{value:args[3],until:clock+Number(args[4])*1000});
     entries.delete(args[0]);return 1;
@@ -64,4 +65,101 @@ test('cache reads that populate during lease acquisition do not leak the acquire
   redis.get.mockResolvedValueOnce(null).mockResolvedValueOnce(JSON.stringify(value));
   const load=jest.fn(async()=>value);await cache.getOrLoad('page',load,valid);
   expect(load).not.toHaveBeenCalled();expect(redis.eval).toHaveBeenCalledWith(expect.any(String),1,'page:lock',expect.any(String));
+});
+
+const settle=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+async function warm(load) {
+  await cache.getOrLoad('page',load,valid);
+  clock=40000;await cache.getOrLoad('page',load,valid);
+  clock=61000;
+}
+test('frequently requested pages refresh in background in the last 30 seconds',async()=>{
+  const fresh={...value,places:[{id:'new'}]};let resolve;
+  const load=jest.fn().mockResolvedValueOnce(value).mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));
+  await warm(load);
+  expect(await cache.getOrLoad('page',load,valid)).toEqual(value);
+  await settle();expect(load).toHaveBeenCalledTimes(2);
+  expect(entries.get('page').until).toBe(90000);
+  expect(await cache.getOrLoad('page',load,valid)).toEqual(value);
+  resolve(fresh);await settle();
+  expect(entries.get('page').until).toBe(151000);
+  expect(await cache.getOrLoad('page',load,valid)).toEqual(fresh);
+});
+test('infrequent pages do not refresh and cache reads never extend their hard expiry',async()=>{
+  const load=jest.fn(async()=>value);
+  await cache.getOrLoad('page',load,valid);clock=61000;
+  expect(await cache.getOrLoad('page',load,valid)).toEqual(value);
+  await settle();expect(load).toHaveBeenCalledTimes(1);
+  expect(entries.get('page').until).toBe(90000);
+  clock=90000;await cache.getOrLoad('page',load,valid);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+test.each(['rejected','invalid','oversized'])('%s background refresh retains original hard expiry and backs off',async kind=>{
+  const load=jest.fn().mockResolvedValueOnce(value);
+  if(kind==='rejected')load.mockRejectedValue(Error('upstream'));
+  else load.mockResolvedValue(kind==='invalid'?null:{places:['x'.repeat(1024*1024)]});
+  await warm(load);
+  expect(await cache.getOrLoad('page',load,valid)).toEqual(value);
+  await settle();expect(entries.get('page').until).toBe(90000);
+  expect(entries.has('page:lock')).toBe(false);
+  clock=62000;await cache.getOrLoad('page',load,valid);await settle();
+  expect(load).toHaveBeenCalledTimes(2);
+  clock=90000;load.mockResolvedValue(value);
+  await cache.getOrLoad('page',load,valid);expect(load).toHaveBeenCalledTimes(3);
+});
+test('separate workers and same-process hits share one refresh lease',async()=>{
+  const other=createImageCatalogCache({redis,now:()=>clock,sleep:async ms=>{clock+=ms;}});
+  const load=jest.fn().mockResolvedValueOnce(value);let resolve;
+  await warm(load);
+  clock=40000;await other.getOrLoad('page',load,valid);clock=61000;
+  load.mockImplementation(()=>new Promise(r=>{resolve=r;}));
+  const results=await Promise.all(Array.from({length:12},(_,i)=>(i%2?cache:other).getOrLoad('page',load,valid)));
+  await settle();expect(load).toHaveBeenCalledTimes(2);
+  for(const result of results)expect(result).toEqual(value);
+  resolve(value);await settle();expect(entries.has('page:lock')).toBe(false);
+});
+test('a cache miss after hard expiry waits for the local refresh and never returns expired data',async()=>{
+  const fresh={places:[{id:'fresh'}]};let resolve;
+  const load=jest.fn().mockResolvedValueOnce(value).mockImplementation(()=>new Promise(r=>{resolve=r;}));
+  await cache.getOrLoad('page',load,valid);
+  clock=60000;await cache.getOrLoad('page',load,valid);
+  clock=88000;await cache.getOrLoad('page',load,valid);await settle();
+  clock=90001;let finished=false;
+  const request=cache.getOrLoad('page',load,valid).then(result=>{finished=true;return result;});
+  await settle();expect(finished).toBe(false);expect(load).toHaveBeenCalledTimes(2);
+  resolve(fresh);expect(await request).toEqual(fresh);
+});
+test('expired background owners cannot overwrite a newer catalog or release its lease',async()=>{
+  let resolve;const load=jest.fn().mockResolvedValueOnce(value).mockImplementation(()=>new Promise(r=>{resolve=r;}));
+  await warm(load);await cache.getOrLoad('page',load,valid);await settle();
+  entries.set('page:lock',{value:'replacement',until:100000});
+  const newer={places:[{id:'newer'}]};entries.set('page',{value:JSON.stringify(newer),until:150000});
+  resolve(value);await settle();
+  expect(JSON.parse(entries.get('page').value)).toEqual(newer);
+  expect(entries.get('page:lock').value).toBe('replacement');
+});
+test('Redis refresh lease errors do not fail a cached response or renew its TTL',async()=>{
+  const load=jest.fn(async()=>value);await warm(load);
+  redis.set.mockRejectedValue(Error('redis'));
+  expect(await cache.getOrLoad('page',load,valid)).toEqual(value);await settle();
+  expect(load).toHaveBeenCalledTimes(1);expect(entries.get('page').until).toBe(90000);
+});
+test.each([0,-1,-2])('catalogs with TTL %s are never served as hits',async ttl=>{
+  const stale={places:[{id:'stale'}]},fresh={places:[{id:'fresh'}]};
+  const original=redis.eval.getMockImplementation();
+  redis.eval.mockImplementation((script,...args)=>script.includes('PTTL')
+    ? Promise.resolve([JSON.stringify(stale),ttl]) : original(script,...args));
+  const load=jest.fn(async()=>fresh);
+  expect(await cache.getOrLoad('page',load,valid)).toEqual(fresh);
+  expect(load).toHaveBeenCalledTimes(1);
+});
+test('refresh skips upstream when another worker has already published a fresh catalog',async()=>{
+  const load=jest.fn(async()=>value);await warm(load);
+  const original=redis.set.getMockImplementation();
+  redis.set.mockImplementationOnce(async(...args)=>{
+    entries.set('page',{value:JSON.stringify(value),until:clock+90000});
+    return original(...args);
+  });
+  expect(await cache.getOrLoad('page',load,valid)).toEqual(value);await settle();
+  expect(load).toHaveBeenCalledTimes(1);expect(entries.has('page:lock')).toBe(false);
 });

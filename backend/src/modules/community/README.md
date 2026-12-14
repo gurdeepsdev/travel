@@ -1,5 +1,9 @@
 # Communities
 
+`POST /communities/{communityId}/join` retains HTTP 200 and its existing data. The success message is `Request sent successfully.` for PENDING (including repeated pending requests), `Community joined successfully.` for a new ACTIVE membership, and `Already a community member.` for an existing ACTIVE membership. Joining, approval, error and duplicate-request behavior are unchanged.
+
+Suggestions (`GET /api/v1/communities`) additionally return `joinRequestStatus: "PENDING"` and `joinRequestId: "<uuid>"` for the authenticated caller's pending JOIN request. Both are `null` otherwise, including rejected/cancelled requests and pending invitations. Render PENDING as **Requested** with Join disabled; refresh suggestions after joining/cancelling. Other users' request IDs are never returned. Accepted active members remain excluded. My communities and detail responses are unchanged; search and cursor pagination are unchanged.
+
 All routes require Bearer authentication. Upload an image with `POST /api/v1/communities/images`, multipart field `image`, maximum 10 MiB, then use `data.asset.id` as `iconAssetId` in `POST /api/v1/communities` with `{name,description?,iconAssetId,joinType:OPEN|APPROVAL}`. Images are public, validated by file signature and must belong to the creating/updating user. Creation returns `data.community` with its `conversationId` and automatically adds the creator as ADMIN.
 
 `GET /communities` discovers communities; `GET /users/me/communities` lists active memberships. Both accept search, limit (1–50) and cursor. Details: `GET /communities/{communityId}`. Any active admin can PATCH details or DELETE the community. `ownerId` tracks the original creator only and confers no additional access. Existing chat endpoints allow only active admins to send; members read/react. Deletion is soft and revokes chat access.

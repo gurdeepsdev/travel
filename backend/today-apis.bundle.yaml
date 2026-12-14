@@ -32,6 +32,318 @@ tags:
   - name: Itinerary Groups
   - name: Visited City Itineraries
 paths:
+  '/users/me/account-deletion-requests':
+    post:
+      tags: [Account Deletion Requests]
+      operationId: createMyAccountDeletionRequest
+      summary: Request administrator review of account deletion
+      description: 'Creates a PENDING request only. Does not delete, disable, anonymize or log out the user. One pending request per user; duplicate and concurrent submissions return 409. Maximum three requests per 24 hours. User may submit a new request after an earlier decision.'
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reasonCode, message]
+              properties:
+                reasonCode: {type: string, enum: [PRIVACY_CONCERNS, NOT_USING_APP, TOO_MANY_NOTIFICATIONS, TECHNICAL_ISSUES, OTHER]}
+                message: {type: string, minLength: 1, maxLength: 2000}
+      responses:
+        '201':
+          description: Request sent successfully; data.request.status=PENDING, accountDeleted=false
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDeletionResponse'}
+        '400': {description: 'Invalid body, parameters or cursor'}
+        '401': {description: Authentication required}
+        '403': {description: Review administrator access required or self-review forbidden}
+        '404': {description: Request or active user unavailable}
+        '409': {description: Pending request already exists or request already reviewed with different decision/message}
+        '429': {description: At most three submissions per user per 24 hours}
+        '503': {description: Dashboard signing integration is not configured}
+    get:
+      tags: [Account Deletion Requests]
+      operationId: listMyAccountDeletionRequests
+      summary: List my account deletion request history
+      description: 'Only the authenticated user can read their history; omitted status returns all own statuses. Newest first, stable cursor pagination. All decisions are review-only and never delete accounts, data or sessions.'
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [PENDING, APPROVED, REJECTED]}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+        - {name: cursor, in: query, schema: {type: string, maxLength: 1000}}
+      responses:
+        '200':
+          description: Private request list with data.requests and data.pagination
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDeletionListResponse'}
+        '400': {description: 'Invalid body, parameters or cursor'}
+        '401': {description: Authentication required}
+        '403': {description: Review administrator access required or self-review forbidden}
+        '404': {description: Request or active user unavailable}
+        '409': {description: Pending request already exists or request already reviewed with different decision/message}
+        '429': {description: At most three submissions per user per 24 hours}
+        '503': {description: Dashboard signing integration is not configured}
+  '/admin/account-deletion-requests':
+    get:
+      tags: [Account Deletion Requests]
+      operationId: listAdminAccountDeletionRequests
+      summary: List account deletion requests for administrator review
+      description: 'Defaults to PENDING. Separate active reviewer mapping and ACCOUNT_DELETION_ADMIN_USER_IDS are required. Newest first, stable cursor pagination. All decisions are review-only and never delete accounts, data or sessions.'
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [PENDING, APPROVED, REJECTED]}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+        - {name: cursor, in: query, schema: {type: string, maxLength: 1000}}
+      responses:
+        '200':
+          description: Private request list with data.requests and data.pagination
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDeletionListResponse'}
+        '400': {description: 'Invalid body, parameters or cursor'}
+        '401': {description: Authentication required}
+        '403': {description: Review administrator access required or self-review forbidden}
+        '404': {description: Request or active user unavailable}
+        '409': {description: Pending request already exists or request already reviewed with different decision/message}
+        '429': {description: At most three submissions per user per 24 hours}
+        '503': {description: Dashboard signing integration is not configured}
+  '/admin/account-deletion-requests/{requestId}/approve':
+    post:
+      tags: [Account Deletion Requests]
+      operationId: approveAdminAccountDeletionRequest
+      summary: Approve an account deletion request without deleting the account
+      description: 'Records APPROVED and reviewer audit only. Review message required. Self-review is forbidden. Identical repeated decision/message is idempotent (updated=false); conflicting decisions/messages return 409. No account, session, content or notification mutation occurs.'
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: requestId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message]
+              properties:
+                message: {type: string, minLength: 1, maxLength: 1000}
+      responses:
+        '200':
+          description: Decision recorded with data.request, data.updated and request.accountDeleted=false
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDeletionResponse'}
+        '400': {description: 'Invalid body, parameters or cursor'}
+        '401': {description: Authentication required}
+        '403': {description: Review administrator access required or self-review forbidden}
+        '404': {description: Request or active user unavailable}
+        '409': {description: Pending request already exists or request already reviewed with different decision/message}
+        '429': {description: At most three submissions per user per 24 hours}
+        '503': {description: Dashboard signing integration is not configured}
+  '/admin/account-deletion-requests/{requestId}/reject':
+    post:
+      tags: [Account Deletion Requests]
+      operationId: rejectAdminAccountDeletionRequest
+      summary: Reject an account deletion request without deleting the account
+      description: 'Records REJECTED and reviewer audit only. Review message required. Self-review is forbidden. Identical repeated decision/message is idempotent (updated=false); conflicting decisions/messages return 409. No account, session, content or notification mutation occurs.'
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: requestId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message]
+              properties:
+                message: {type: string, minLength: 1, maxLength: 1000}
+      responses:
+        '200':
+          description: Decision recorded with data.request, data.updated and request.accountDeleted=false
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDeletionResponse'}
+        '400': {description: 'Invalid body, parameters or cursor'}
+        '401': {description: Authentication required}
+        '403': {description: Review administrator access required or self-review forbidden}
+        '404': {description: Request or active user unavailable}
+        '409': {description: Pending request already exists or request already reviewed with different decision/message}
+        '429': {description: At most three submissions per user per 24 hours}
+        '503': {description: Dashboard signing integration is not configured}
+  '/integrations/dashboard/account-deletion-requests':
+    get:
+      tags: [Account Deletion Requests]
+      operationId: listDashboardServiceAccountDeletionRequests
+      summary: List account deletion requests for administrator review
+      description: 'Defaults to PENDING. Separate active reviewer mapping and ACCOUNT_DELETION_ADMIN_USER_IDS are required. Newest first, stable cursor pagination. All decisions are review-only and never delete accounts, data or sessions.'
+      security: [{accountDeletionServiceAuth: []}]
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [PENDING, APPROVED, REJECTED]}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+        - {name: cursor, in: query, schema: {type: string, maxLength: 1000}}
+      responses:
+        '200':
+          description: Private request list with data.requests and data.pagination
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDeletionListResponse'}
+        '400': {description: 'Invalid body, parameters or cursor'}
+        '401': {description: Authentication required}
+        '403': {description: Review administrator access required or self-review forbidden}
+        '404': {description: Request or active user unavailable}
+        '409': {description: Pending request already exists or request already reviewed with different decision/message}
+        '429': {description: At most three submissions per user per 24 hours}
+        '503': {description: Dashboard signing integration is not configured}
+  '/integrations/dashboard/account-deletion-requests/{requestId}/approve':
+    post:
+      tags: [Account Deletion Requests]
+      operationId: approveDashboardServiceAccountDeletionRequest
+      summary: Approve an account deletion request without deleting the account
+      description: 'Records APPROVED and reviewer audit only. Review message required. Self-review is forbidden. Identical repeated decision/message is idempotent (updated=false); conflicting decisions/messages return 409. No account, session, content or notification mutation occurs.'
+      security: [{accountDeletionServiceAuth: []}]
+      parameters:
+        - {name: requestId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message]
+              properties:
+                message: {type: string, minLength: 1, maxLength: 1000}
+      responses:
+        '200':
+          description: Decision recorded with data.request, data.updated and request.accountDeleted=false
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDeletionResponse'}
+        '400': {description: 'Invalid body, parameters or cursor'}
+        '401': {description: Authentication required}
+        '403': {description: Review administrator access required or self-review forbidden}
+        '404': {description: Request or active user unavailable}
+        '409': {description: Pending request already exists or request already reviewed with different decision/message}
+        '429': {description: At most three submissions per user per 24 hours}
+        '503': {description: Dashboard signing integration is not configured}
+  '/integrations/dashboard/account-deletion-requests/{requestId}/reject':
+    post:
+      tags: [Account Deletion Requests]
+      operationId: rejectDashboardServiceAccountDeletionRequest
+      summary: Reject an account deletion request without deleting the account
+      description: 'Records REJECTED and reviewer audit only. Review message required. Self-review is forbidden. Identical repeated decision/message is idempotent (updated=false); conflicting decisions/messages return 409. No account, session, content or notification mutation occurs.'
+      security: [{accountDeletionServiceAuth: []}]
+      parameters:
+        - {name: requestId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message]
+              properties:
+                message: {type: string, minLength: 1, maxLength: 1000}
+      responses:
+        '200':
+          description: Decision recorded with data.request, data.updated and request.accountDeleted=false
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDeletionResponse'}
+        '400': {description: 'Invalid body, parameters or cursor'}
+        '401': {description: Authentication required}
+        '403': {description: Review administrator access required or self-review forbidden}
+        '404': {description: Request or active user unavailable}
+        '409': {description: Pending request already exists or request already reviewed with different decision/message}
+        '429': {description: At most three submissions per user per 24 hours}
+        '503': {description: Dashboard signing integration is not configured}
+  '/users/me/email/send-otp':
+    post:
+      tags: [Profile]
+      operationId: sendMyProfileEmailOtp
+      summary: Send a code to add or change my private profile email
+      description: 'Bearer authentication required. Email is trimmed and lowercased. Current profile email remains unchanged until verified. Sends at most once per 60 seconds and five times per hour per user. Successful resend supersedes previous profile-email codes. Separate from login/signup OTPs and auth identities; creates no session. Requires configured profile-email delivery.'
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: {type: string, format: email, maxLength: 254}
+      responses:
+        '200':
+          description: Code sent; existing email unchanged. No OTP or provider reference returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean}
+                  message: {type: string}
+                  data:
+                    type: object
+                    required: [challengeId, email, expiresAt, resendAfterSeconds]
+                    properties:
+                      challengeId: {type: string, format: uuid}
+                      email: {type: string, format: email}
+                      expiresAt: {type: string, format: date-time, description: At most five minutes after issuance}
+                      resendAfterSeconds: {type: integer, enum: [60]}
+        '400': {description: Invalid email or unexpected fields}
+        '401': {description: Authentication required}
+        '404': {description: Active profile unavailable}
+        '409': {description: USER.EMAIL_UNAVAILABLE or USER.EMAIL_ALREADY_VERIFIED}
+        '429': {description: USER.EMAIL_OTP_RATE_LIMITED}
+        '503': {description: USER.EMAIL_DELIVERY_UNAVAILABLE}
+  '/users/me/email/verify-otp':
+    post:
+      tags: [Profile]
+      operationId: verifyMyProfileEmailOtp
+      summary: Verify my email code and atomically save the private profile email
+      description: 'Code is bound to the authenticated user, email and challenge ID. Maximum five attempts, single use, at most five-minute expiry. Wrong, expired, consumed, superseded and other-user challenges are rejected. Until verification succeeds the old email remains unchanged. Concurrent email ownership conflicts return 409. Does not modify login identities, login/signup OTPs, sessions or tokens. Email fields are private and available in GET /users/me, not public profiles.'
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [challengeId, email, otp]
+              properties:
+                challengeId: {type: string, format: uuid}
+                email: {type: string, format: email, maxLength: 254}
+                otp: {type: string, pattern: '^[0-9]{6}$'}
+      responses:
+        '200':
+          description: Email verified and saved. No session or token is returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean}
+                  message: {type: string}
+                  data:
+                    type: object
+                    required: [email, emailVerified, emailVerifiedAt]
+                    properties:
+                      email: {type: string, format: email}
+                      emailVerified: {type: boolean, enum: [true]}
+                      emailVerifiedAt: {type: string, format: date-time}
+        '400': {description: Validation error or USER.EMAIL_OTP_INVALID; maximum five verification attempts}
+        '401': {description: Authentication required}
+        '404': {description: Active profile unavailable}
+        '409': {description: USER.EMAIL_UNAVAILABLE}
+        '503': {description: USER.EMAIL_DELIVERY_UNAVAILABLE; profile remains unchanged}
   '/integrations/dashboard/visit-verifications':
     get:
       tags: [Visit Review Administration]
@@ -991,7 +1303,25 @@ paths:
       security: [{ bearerAuth: [] }]
       parameters: [{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":50,"default":20}},{"name":"cursor","in":"query","schema":{"type":"string"}},{"name":"search","in":"query","schema":{"type":"string","maxLength":100}}]
       responses:
-        '200': { description: Successful operation in the standard success envelope }
+        '200':
+          description: Suggestions in data.communities with unchanged cursor pagination. Each item additionally returns the authenticated caller's pending JOIN request; invitations and other users' requests are excluded. Rejected/cancelled requests return null; accepted active members remain excluded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      communities:
+                        type: array
+                        items:
+                          type: object
+                          additionalProperties: true
+                          required: [joinRequestStatus, joinRequestId]
+                          properties:
+                            joinRequestStatus: {type: string, nullable: true, enum: [PENDING, null], description: PENDING only when the caller has a pending JOIN request; otherwise null}
+                            joinRequestId: {type: string, format: uuid, nullable: true, description: Caller pending JOIN request ID or null}
         '400': { description: Invalid request }
         '401': { description: Authentication required }
         '404': { description: Community or active admin access unavailable }
@@ -1119,6 +1449,7 @@ paths:
       tags: [Communities]
       summary: Join an OPEN community or request APPROVAL
       operationId: joinCommunity
+      description: 'Returns HTTP 200 with unchanged data. Message is "Request sent successfully." for PENDING, including repeated pending requests; "Community joined successfully." for a new ACTIVE membership; or "Already a community member." for an existing ACTIVE membership. Joining, approval and error rules are unchanged.'
       security: [{ bearerAuth: [] }]
       parameters: [{"name":"communityId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}]
       responses:
@@ -4779,6 +5110,7 @@ paths:
       summary: List my saved itineraries
       description: |
         Returns owned and active group-linked itineraries in newest-first order. Status filters use only the authenticated user’s personal status.
+        Each data.itineraries item includes cityImage (id, url, mimeType) from the admin-verified city image resolver, or null when unavailable, ambiguous, inactive or unverified. No icon, POI or client-image fallback. Existing access, ordering, itineraryJson and pagination are unchanged.
       operationId: listMyItineraries
       security:
         - bearerAuth: []
@@ -4849,6 +5181,7 @@ paths:
       summary: List my completed itineraries
       description: |
         Returns owned and active group-linked itineraries whose personal status is COMPLETED, in newest-first order.
+        Each data.itineraries item includes the same nullable admin-verified cityImage as GET /itineraries. Access, personal completion status and pagination are unchanged.
       operationId: listMyCompletedItineraries
       security:
         - bearerAuth: []
@@ -8601,6 +8934,11 @@ paths:
           $ref: '#/components/responses/Unauthorized'
 components:
   securitySchemes:
+    accountDeletionServiceAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Server-only RS256 account-deletion service token; audience artictern-account-deletion, request-bound, maximum 90 seconds. Browser/mobile tokens are not accepted.
     dashboardServiceAuth:
       type: http
       scheme: bearer
@@ -8890,6 +9228,63 @@ components:
             requestId: 1e573acd-0633-4c84-b478-634055f390bb
             timestamp: '2026-08-17T05:33:44.704Z'
   schemas:
+    AccountDeletionRequest:
+      type: object
+      required: [id, userId, reasonCode, message, status, accountDeleted, review, createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        userId: {type: string, format: uuid}
+        reasonCode: {type: string, enum: [PRIVACY_CONCERNS, NOT_USING_APP, TOO_MANY_NOTIFICATIONS, TECHNICAL_ISSUES, OTHER]}
+        message: {type: string, maxLength: 2000}
+        status: {type: string, enum: [PENDING, APPROVED, REJECTED]}
+        accountDeleted: {type: boolean, enum: [false], description: This workflow never deletes the account}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        user:
+          type: object
+          description: Administrator responses only
+          properties:
+            id: {type: string, format: uuid}
+            username: {type: string, nullable: true}
+            displayName: {type: string, nullable: true}
+        review:
+          type: object
+          nullable: true
+          properties:
+            message: {type: string, maxLength: 1000}
+            reviewedAt: {type: string, format: date-time}
+            reviewerId: {type: string, format: uuid, nullable: true, description: Administrator responses only}
+            dashboardIssuer: {type: string, nullable: true, description: Administrator responses only}
+            dashboardUserId: {type: string, nullable: true, description: Administrator responses only}
+    AccountDeletionResponse:
+      type: object
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [request]
+          properties:
+            request: {$ref: '#/components/schemas/AccountDeletionRequest'}
+            updated: {type: boolean, description: Present on review responses}
+    AccountDeletionListResponse:
+      type: object
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [requests, pagination]
+          properties:
+            requests:
+              type: array
+              items: {$ref: '#/components/schemas/AccountDeletionRequest'}
+            pagination:
+              type: object
+              required: [hasMore, nextCursor]
+              properties:
+                hasMore: {type: boolean}
+                nextCursor: {type: string, nullable: true}
     SearchPage:
       type: object
       required: [hasMore, nextCursor]
@@ -10516,6 +10911,15 @@ components:
         - createdAt
         - updatedAt
       properties:
+        cityImage:
+          type: object
+          nullable: true
+          description: Present on user itinerary list and completed-list entries only. Admin-verified city image, or null if unavailable. Not the city icon, POI photo or client-supplied image.
+          required: [id, url, mimeType]
+          properties:
+            id: {type: string}
+            url: {type: string, format: uri}
+            mimeType: {type: string}
         id:
           type: string
           format: uuid
@@ -11216,6 +11620,7 @@ components:
           minimum: 0
     Profile:
       type: object
+      description: Private own-profile response includes verified contact email, separate from login identities. Public profile schemas do not include email.
       required:
         - userId
         - username
@@ -11236,6 +11641,9 @@ components:
         - createdAt
         - updatedAt
       properties:
+        email: {type: string, format: email, nullable: true}
+        emailVerified: {type: boolean}
+        emailVerifiedAt: {type: string, format: date-time, nullable: true}
         userId:
           type: string
           format: uuid
