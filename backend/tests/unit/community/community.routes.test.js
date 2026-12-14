@@ -28,6 +28,27 @@ test('invalid IDs never reach the repository',async()=>{
   expect(get).not.toHaveBeenCalled();
 });
 const id='11111111-1111-4111-8111-111111111111',user='22222222-2222-4222-8222-222222222222';
+test.each([
+  [{status:'PENDING',requestId:user,updated:true},'Request sent successfully.'],
+  [{status:'PENDING',requestId:user,updated:false},'Request sent successfully.'],
+  [{status:'ACTIVE',updated:true},'Community joined successfully.'],
+  [{status:'ACTIVE',updated:false},'Already a community member.'],
+])('join result %j selects its success message without changing data',async(result,message)=>{
+  const data={communityId:id,...result};
+  methods.join.mockResolvedValue(data);
+  const response=await request(app).post(`/api/v1/communities/${id}/join`).set('Authorization','Bearer test');
+  expect(response.status).toBe(200);
+  expect(response.body).toMatchObject({success:true,message,data});
+  expect(response.body.data).toEqual(data);
+  expect(methods.join).toHaveBeenCalledWith(id,id);
+});
+test('join errors propagate without a success message',async()=>{
+  const {default:AppError}=await import('../../../src/core/errors/app-error.js');
+  methods.join.mockRejectedValue(new AppError({code:'COMMUNITY.JOIN_UNAVAILABLE',message:'Community joining is unavailable.',statusCode:409}));
+  const response=await request(app).post(`/api/v1/communities/${id}/join`).set('Authorization','Bearer test');
+  expect(response.status).toBe(409);
+  expect(response.body).toMatchObject({success:false,code:'COMMUNITY.JOIN_UNAVAILABLE'});
+});
 const routes=[
   ['get',`/communities/${id}/invite-candidates`,undefined,'listInviteCandidates'],
   ['post',`/communities/${id}/invitations`,{userId:user},'invite'],

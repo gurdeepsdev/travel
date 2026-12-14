@@ -1,5 +1,6 @@
 import ItineraryRepository
   from "./itinerary.repository.js";
+import {resolveItineraryCityImages} from './itinerary-city-images.js';
 import AppError
   from "../../core/errors/app-error.js";
 import ErrorCodes
@@ -435,11 +436,10 @@ class ItineraryService {
           })
         : null;
 
+    const cityImages=await resolveItineraryCityImages(result.rows);
     return {
       itineraries:
-        result.rows.map(
-          mapItinerary,
-        ),
+        result.rows.map(row=>({...mapItinerary(row),cityImage:cityImages.get(row.id)??null})),
       pagination: {
         hasMore:
           result.hasMore,

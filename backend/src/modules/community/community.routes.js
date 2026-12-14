@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import Auth from '../../middleware/auth.middleware.js';
 import validate from '../../middleware/validate.middleware.js';
-import { handle } from './community.controller.js';
+import { handle, joinCommunity } from './community.controller.js';
 import * as V from './community.validation.js';
 import { uploadCommunityImage } from './community-image-upload.js';
 import { createCommunity } from './community-create.js';
@@ -20,7 +20,7 @@ router.delete('/communities/:communityId/invitations/:invitationId', Auth.authen
 router.get('/communities/:communityId', Auth.authenticate, validate(V.resource), handle((s,u,v) => s.get(u,v.params.communityId), 'Community fetched successfully.'));
 router.patch('/communities/:communityId', Auth.authenticate, updateCommunity);
 router.delete('/communities/:communityId', Auth.authenticate, validate(V.resource), handle((s,u,v) => s.remove(u,v.params.communityId)));
-router.post('/communities/:communityId/join', Auth.authenticate, validate(V.resource), handle((s,u,v) => s.join(u,v.params.communityId)));
+router.post('/communities/:communityId/join', Auth.authenticate, validate(V.resource), joinCommunity);
 router.post('/communities/:communityId/leave', Auth.authenticate, validate(V.resource), handle((s,u,v) => s.memberAction(u,v.params.communityId,u,'leave')));
 router.get('/communities/:communityId/members', Auth.authenticate, validate(V.members), handle((s,u,v) => s.members(u,v.params.communityId,v.query), 'Members fetched successfully.'));
 router.patch('/communities/:communityId/members/:userId/role', Auth.authenticate, validate(V.role), handle((s,u,v) => s.memberAction(u,v.params.communityId,v.params.userId,'role',v.body)));

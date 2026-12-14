@@ -377,6 +377,8 @@ async updatePartial({
       SELECT
         profile.user_id,
         profile.username,
+        profile.email,
+        profile.email_verified_at,
         profile.display_name,
         profile.bio,
         profile.social_links,

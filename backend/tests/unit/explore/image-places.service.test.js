@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 const get = jest.fn(), query = jest.fn(), listPlaces = jest.fn(), warn = jest.fn();
 const redisGet=jest.fn(),redisSet=jest.fn(),redisEval=jest.fn(),cacheValues=new Map();
+let cacheTTL=90000;
 const cacheRedis={status:'ready',get:redisGet,set:redisSet,eval:redisEval,on:jest.fn()};
 jest.unstable_mockModule('../../../src/config/redis.js',()=>({default:{duplicate:()=>cacheRedis}}));
 jest.unstable_mockModule('axios', () => ({ default: { get } }));
@@ -12,10 +13,13 @@ const original = [process.env.ARTICTERN_IMAGE_API_URL, process.env.ARTICTERN_IMA
 const image = { id: 'aws', url: 'https://media.artictern.com/x.jpg', mimeType: 'image/jpeg' };
 beforeEach(() => {
   jest.resetAllMocks();
-  cacheRedis.status='ready';cacheValues.clear();
+  cacheRedis.status='ready';cacheValues.clear();cacheTTL=90000;
   redisGet.mockImplementation(async key=>cacheValues.get(key)??null);
   redisSet.mockResolvedValue('OK');
-  redisEval.mockImplementation(async(_script,count,...args)=>{if(count===2)cacheValues.set(args[1],args[3]);return 1;});
+  redisEval.mockImplementation(async(_script,count,...args)=>{
+    if(_script.includes('PTTL'))return [await redisGet(args[0]),cacheTTL];
+    if(count===2)cacheValues.set(args[1],args[3]);return 1;
+  });
   process.env.ARTICTERN_IMAGE_API_URL = 'https://dashboard-api.artictern.com/api/integration/v1';
   process.env.ARTICTERN_IMAGE_API_KEY = 'test-secret';
   query.mockResolvedValue({ rows: [{ name: 'Delhi', code: 'IN' }] });
@@ -80,6 +84,21 @@ test('same page concurrent calls make one catalog request, without coalescing PO
   const results=await Promise.all(Array.from({length:12},()=>listImagePlaces({cityId:'city',limit:20})));
   expect(get).toHaveBeenCalledTimes(1);expect(listPlaces).toHaveBeenCalledTimes(12);
   for(const result of results)expect(result).toEqual(results[0]);
+});
+test('refresh-ahead hits retain response format and recheck local POIs without awaiting upstream',async()=>{
+  const first=await listImagePlaces({cityId:'refresh-city',limit:10});
+  cacheTTL=20000;let resolve;
+  get.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));
+  expect(await listImagePlaces({cityId:'refresh-city',limit:10})).toEqual(first);
+  for(let i=0;i<30;i++)await Promise.resolve();
+  expect(get).toHaveBeenCalledTimes(2);
+  listPlaces.mockResolvedValue([]);
+  expect(await listImagePlaces({cityId:'refresh-city',limit:10})).toEqual({
+    cityId:'refresh-city',places:[],pagination:first.pagination,
+  });
+  expect(query).toHaveBeenCalledTimes(3);expect(listPlaces).toHaveBeenCalledTimes(3);
+  resolve({data:{places:[],pagination:{hasMore:false,nextCursor:null}}});
+  for(let i=0;i<30;i++)await Promise.resolve();
 });
 test('keys isolate city, page size, cursor and image integration configuration without exposing secrets',async()=>{
   await listImagePlaces({cityId:'city',limit:20});await listImagePlaces({cityId:'city2',limit:20});
