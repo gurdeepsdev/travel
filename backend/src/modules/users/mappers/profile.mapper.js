@@ -31,6 +31,9 @@ class ProfileMapper {
       email: profile.email ?? null,
       emailVerified: Boolean(profile.email && profile.email_verified_at),
       emailVerifiedAt: profile.email_verified_at ?? null,
+      phone: profile.phone ?? null,
+      phoneVerified: Boolean(profile.phone && profile.phone_verified_at),
+      phoneVerifiedAt: profile.phone_verified_at ?? null,
 
       profilePhoto: this.#mapMedia(profile, "profile_photo"),
 

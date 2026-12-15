@@ -379,6 +379,8 @@ async updatePartial({
         profile.username,
         profile.email,
         profile.email_verified_at,
+        profile.phone,
+        profile.phone_verified_at,
         profile.display_name,
         profile.bio,
         profile.social_links,
