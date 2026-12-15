@@ -1,5 +1,6 @@
 import { Router } from "express";
 import profileEmailRouter from './email/profile-email.routes.js';
+import profilePhoneRouter from './phone/profile-phone.routes.js';
 
 import UsersController from "./users.controller.js";
 import TaggedPostsController from "./controllers/tagged-posts.controller.js";
@@ -77,6 +78,7 @@ import {
 
 const router = Router();
 router.use(profileEmailRouter);
+router.use(profilePhoneRouter);
 
 router.get(
     "/me",

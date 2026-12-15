@@ -262,6 +262,88 @@ paths:
         '409': {description: Pending request already exists or request already reviewed with different decision/message}
         '429': {description: At most three submissions per user per 24 hours}
         '503': {description: Dashboard signing integration is not configured}
+  '/users/me/phone/send-otp':
+    post:
+      tags: [Profile]
+      operationId: sendMyProfilePhoneOtp
+      summary: Send a code to add or change my private profile phone
+      description: 'Bearer authentication required. Phone accepts a 10-digit Indian number or international number with + and country code, normalized to E.164. Current profile phone remains unchanged until verified. Sends at most once per 60 seconds and five times per hour per user. Successful resend supersedes previous profile-phone codes. Separate from login/signup OTPs and auth identities; creates no session. Requires dedicated Twilio Verify configuration and six-digit Verify codes.'
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [phone]
+              properties:
+                phone: {type: string, maxLength: 32}
+      responses:
+        '200':
+          description: Code sent; existing phone unchanged. No OTP or provider reference returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean}
+                  message: {type: string}
+                  data:
+                    type: object
+                    required: [challengeId, phone, expiresAt, resendAfterSeconds]
+                    properties:
+                      challengeId: {type: string, format: uuid}
+                      phone: {type: string, pattern: '^\+[1-9][0-9]{1,14}$'}
+                      expiresAt: {type: string, format: date-time, description: At most five minutes after issuance}
+                      resendAfterSeconds: {type: integer, enum: [60]}
+        '400': {description: Invalid phone or unexpected fields}
+        '401': {description: Authentication required}
+        '404': {description: Active profile unavailable}
+        '409': {description: USER.PHONE_UNAVAILABLE or USER.PHONE_ALREADY_VERIFIED}
+        '429': {description: USER.PHONE_OTP_RATE_LIMITED}
+        '503': {description: USER.PHONE_DELIVERY_UNAVAILABLE}
+  '/users/me/phone/verify-otp':
+    post:
+      tags: [Profile]
+      operationId: verifyMyProfilePhoneOtp
+      summary: Verify my phone code and atomically save the private profile phone
+      description: 'Code is bound to the authenticated user, phone and challenge ID. Maximum five attempts, single use, at most five-minute expiry. Wrong, expired, consumed, superseded and other-user challenges are rejected. Until verification succeeds the old phone remains unchanged. Concurrent phone ownership conflicts return 409. Does not modify login identities, login/signup OTPs, sessions or tokens. Phone fields are private and available in GET /users/me, not public profiles.'
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [challengeId, phone, otp]
+              properties:
+                challengeId: {type: string, format: uuid}
+                phone: {type: string, maxLength: 32}
+                otp: {type: string, pattern: '^[0-9]{6}$'}
+      responses:
+        '200':
+          description: Phone verified and saved. No session or token is returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean}
+                  message: {type: string}
+                  data:
+                    type: object
+                    required: [phone, phoneVerified, phoneVerifiedAt]
+                    properties:
+                      phone: {type: string, pattern: '^\+[1-9][0-9]{1,14}$'}
+                      phoneVerified: {type: boolean, enum: [true]}
+                      phoneVerifiedAt: {type: string, format: date-time}
+        '400': {description: Validation error or USER.PHONE_OTP_INVALID; maximum five verification attempts}
+        '401': {description: Authentication required}
+        '404': {description: Active profile unavailable}
+        '409': {description: USER.PHONE_UNAVAILABLE}
+        '503': {description: USER.PHONE_DELIVERY_UNAVAILABLE; profile remains unchanged}
   '/users/me/email/send-otp':
     post:
       tags: [Profile]
@@ -11644,6 +11726,9 @@ components:
         email: {type: string, format: email, nullable: true}
         emailVerified: {type: boolean}
         emailVerifiedAt: {type: string, format: date-time, nullable: true}
+        phone: {type: string, nullable: true, description: Private verified profile contact number in E.164; does not change login identity}
+        phoneVerified: {type: boolean}
+        phoneVerifiedAt: {type: string, format: date-time, nullable: true}
         userId:
           type: string
           format: uuid
