@@ -30,6 +30,16 @@ const {
   "../../../src/modules/users/repositories/posts.repository.js"
 );
 
+test('single-ID feed hydration retains visibility, connections, deleted-profile and both block directions',async()=>{
+  databaseMock.query.mockResolvedValueOnce({rows:[]});
+  await PostsRepository.getPostsByIds({postIds:[ORIGINAL_POST_ID],viewerUserId:VIEWER_USER_ID});
+  const [sql,args]=databaseMock.query.mock.calls.at(-1);
+  const normalized=sql.replace(/\s+/g,' ');
+  expect(args).toEqual([[ORIGINAL_POST_ID],VIEWER_USER_ID]);
+  for(const guard of ['post.deleted_at IS NULL','profile.deleted_at IS NULL','post.user_id = $2::uuid',"UPPER(post.visibility) = 'PUBLIC'",'FROM users.connections connection',
+    'blocked.user_id = $2::uuid AND blocked.blocked_user_id = post.user_id','blocked.user_id = post.user_id AND blocked.blocked_user_id = $2::uuid'])expect(normalized).toContain(guard);
+});
+
 function createRepostRow() {
   return {
     id:

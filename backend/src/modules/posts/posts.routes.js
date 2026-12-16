@@ -1,4 +1,6 @@
 import { Router } from "express";
+import PostDetailsController from './controllers/post-details.controller.js';
+import {getPostDetailsSchema} from './validations/post-details.validation.js';
 
 import AuthMiddleware from "../../middleware/auth.middleware.js";
 import validate from "../../middleware/validate.middleware.js";
@@ -69,6 +71,8 @@ import {
 } from "./validations/post-engagement.validation.js";
 
 const router = Router();
+
+router.get('/:postId',AuthMiddleware.authenticate,validate(getPostDetailsSchema),PostDetailsController.get);
 
 router.post(
   "/engagement/batch",
