@@ -21,6 +21,11 @@ export async function hydrateNotifications(client, rows) {
   const conversationIds=rows.filter(row=>row.target.type==='CONVERSATION').map(row=>row.target.id);
   const conversations=conversationIds.length ? (await client.query('SELECT id,group_id,community_id FROM chat.conversations WHERE id=ANY($1::uuid[])',[conversationIds])).rows : [];
   const byConversation=new Map(conversations.map(c=>[c.id,c]));
-  return rows.map(row=>({...row,actor:users.get(row.actor_id)??null,
-    navigation:notificationNavigation(row,users.get(row.target.id),byConversation.get(row.target.id))}));
+  return rows.map(row=>{
+    const actor=users.get(row.actor_id)??null;
+    const name=actor?.displayName?.trim()||actor?.username?.trim()||'Someone';
+    return {...row,actor,
+      body:row.type==='POST_REACTION_RECEIVED'?`${name} reacted to your post.`:row.body,
+      navigation:notificationNavigation(row,users.get(row.target.id),byConversation.get(row.target.id))};
+  });
 }

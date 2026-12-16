@@ -116,12 +116,18 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
   const newPost=async(owner=user)=>{const id=randomUUID();await pool.query('INSERT INTO explore.posts(id,user_id) VALUES($1,$2)',[id,owner]);return id;};
   const react=(postId,userId=actor,reactionType='LOVE')=>postReactions.upsertReactionWithSummary({postId,userId,reactionType});
   test('new post reaction notifies the owner with a POST target and preserves summary response',async()=>{
+    await pool.query('UPDATE users.profiles SET display_name=$2 WHERE user_id=$1',[actor,'Sparsh Tandon']);
     const post=await newPost();const result=await react(post);
     expect(result.reaction).toMatchObject({post_id:post,user_id:actor,reaction_type:'LOVE'});
     expect(result.reaction).not.toHaveProperty('reaction_created');
     expect(result.summaryRows).toEqual([{reaction_type:'LOVE',reaction_count:'1'}]);
-    expect((await repository.list(user,{limit:20})).notifications).toEqual([expect.objectContaining({type:'POST_REACTION_RECEIVED',category:'EXPLORE',actorId:actor,target:{type:'POST',id:post}})]);
+    const listed=(await repository.list(user,{limit:20})).notifications;
+    expect(listed).toEqual([expect.objectContaining({type:'POST_REACTION_RECEIVED',category:'EXPLORE',actorId:actor,body:'Sparsh Tandon reacted to your post.',target:{type:'POST',id:post}})]);
+    const emit=jest.fn();
+    await processNotificationOutbox(emit);
+    expect(emit).toHaveBeenCalledWith(user,'notification.created',expect.objectContaining({notification:expect.objectContaining({body:'Sparsh Tandon reacted to your post.'})}));
     expect((await repository.unread(user)).unreadCount).toBe(1);
+    expect((await repository.read(user,listed[0].id)).notification.body).toBe('Sparsh Tandon reacted to your post.');
     expect((await repository.list(actor,{limit:20})).notifications).toHaveLength(0);
   });
   test('reaction retries and emoji changes do not duplicate notifications; removal does not notify',async()=>{
