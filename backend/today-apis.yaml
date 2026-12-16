@@ -5215,6 +5215,38 @@ paths:
         "500":
           $ref: "#/components/responses/PostCreateFailed"
   /posts/{postId}:
+    get:
+      tags: [Post Management]
+      operationId: getPostDetails
+      summary: Fetch a single post by ID using the existing feed format
+      description: 'Requires app Bearer authentication. Reuses existing feed visibility, connection, bidirectional block and deleted-post/profile filters, including nullable inaccessible repost originals. Does not mutate engagement or read state. Missing and inaccessible posts return the same 404. No query parameters or request body are supported.'
+      security: [{bearerAuth: []}]
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: Post fetched successfully. data.post uses the existing feed post schema.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessBase'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CreatePostData'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/PostNotFound'
+        '500':
+          description: An unexpected error occurred
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     delete:
       tags:
         - Post Management
