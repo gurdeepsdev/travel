@@ -1,4 +1,5 @@
 import { Router } from "express";
+import currentSessionDeviceRouter from './current-session-device.routes.js';
 
 import AuthController from "./auth.controller.js";
 import validate from "../../middleware/validate.middleware.js";
@@ -15,6 +16,7 @@ import AuthMiddleware from "../../middleware/auth.middleware.js";
 
 
 const router = Router();
+router.use(currentSessionDeviceRouter);
 
 router.post(
     "/send-otp",
