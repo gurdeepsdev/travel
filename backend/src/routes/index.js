@@ -1,4 +1,5 @@
 import { Router } from "express";
+import dashboardAppUsersRoutes from '../modules/users/dashboard-app-users/routes.js';
 import chatRoutes from "../modules/chat/chat.routes.js";
 import communityRoutes from "../modules/community/community.routes.js";
 import notificationRoutes from "../modules/notifications/notification.routes.js";
@@ -28,6 +29,7 @@ import linguaRoutes
 import {appRouter as accountDeletionApp,createAdminRouter as accountDeletionAdmin} from '../modules/users/account-deletion/account-deletion.routes.js';
 import {authenticateAccountDeletionDashboard} from '../modules/users/account-deletion/dashboard-auth.js';
 const router = Router();
+router.use('/integrations/dashboard/app-users',dashboardAppUsersRoutes);
 router.use('/users/me/account-deletion-requests',accountDeletionApp);
 router.use('/admin/account-deletion-requests',accountDeletionAdmin());
 router.use('/integrations/dashboard/account-deletion-requests',accountDeletionAdmin(authenticateAccountDeletionDashboard));
