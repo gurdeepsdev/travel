@@ -32,6 +32,94 @@ tags:
   - name: Itinerary Groups
   - name: Visited City Itineraries
 paths:
+  '/groups/{groupId}/reports':
+    post:
+      tags: [Reports]
+      operationId: reportGroup
+      summary: Report a group as an active member
+      description: 'Requires app Bearer authentication and active membership in a non-deleted group. Banned community members are excluded. Unavailable/nonmember targets return the same 404. Duplicate PENDING/UNDER_REVIEW report returns the original record with HTTP 200 without changing its reason/description; new report returns 201. After final resolution a fresh report can be submitted. At most 20 new group/community reports per hour combined per reporter. Does not leave, ban, delete or notify anyone.'
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reasonCode]
+              properties:
+                reasonCode: {type: string, enum: [SPAM, HARASSMENT, HATE_SPEECH, NUDITY_OR_SEXUAL_CONTENT, VIOLENCE, MISINFORMATION, IMPERSONATION, INTELLECTUAL_PROPERTY, OTHER]}
+                description: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '201':
+          description: New report submitted successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean}
+                  data:
+                    type: object
+                    properties:
+                      reportId: {type: string, format: uuid}
+                      status: {type: string, enum: [PENDING, UNDER_REVIEW]}
+                      created: {type: boolean}
+        '200':
+          description: Pending report already exists; data contains reportId, status and created=false.
+        '400': {description: Invalid UUID or body}
+        '401': {description: Authentication required}
+        '404': {description: Active account or accessible report target unavailable}
+        '429': {description: Group/community submission rate limit exceeded}
+  '/communities/{communityId}/reports':
+    post:
+      tags: [Reports]
+      operationId: reportCommunity
+      summary: Report a community as an active member
+      description: 'Requires app Bearer authentication and active membership in a non-deleted community. Banned community members are excluded. Unavailable/nonmember targets return the same 404. Duplicate PENDING/UNDER_REVIEW report returns the original record with HTTP 200 without changing its reason/description; new report returns 201. After final resolution a fresh report can be submitted. At most 20 new group/community reports per hour combined per reporter. Does not leave, ban, delete or notify anyone.'
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: communityId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reasonCode]
+              properties:
+                reasonCode: {type: string, enum: [SPAM, HARASSMENT, HATE_SPEECH, NUDITY_OR_SEXUAL_CONTENT, VIOLENCE, MISINFORMATION, IMPERSONATION, INTELLECTUAL_PROPERTY, OTHER]}
+                description: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '201':
+          description: New report submitted successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean}
+                  data:
+                    type: object
+                    properties:
+                      reportId: {type: string, format: uuid}
+                      status: {type: string, enum: [PENDING, UNDER_REVIEW]}
+                      created: {type: boolean}
+        '200':
+          description: Pending report already exists; data contains reportId, status and created=false.
+        '400': {description: Invalid UUID or body}
+        '401': {description: Authentication required}
+        '404': {description: Active account or accessible report target unavailable}
+        '429': {description: Group/community submission rate limit exceeded}
   '/users/me/account-deletion-requests':
     post:
       tags: [Account Deletion Requests]
