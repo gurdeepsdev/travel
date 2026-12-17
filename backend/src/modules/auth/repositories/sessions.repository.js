@@ -3,6 +3,18 @@ import BaseRepository from "../../../database/repositories/base.repository.js";
 
 class SessionsRepository extends BaseRepository {
 
+    async updateCurrentDevice({sessionId,userId,deviceName,deviceType}) {
+        const {rows}=await this.query(`
+            UPDATE ${this.fullTableName}
+            SET device_name=COALESCE($3::varchar,device_name),
+                device_type=COALESCE($4::varchar,device_type)
+            WHERE id=$1 AND user_id=$2
+              AND expires_at > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+            RETURNING *
+        `,[sessionId,userId,deviceName??null,deviceType??null]);
+        return rows[0]??null;
+    }
+
     constructor() {
 
         super("auth", "sessions");

@@ -3463,6 +3463,53 @@ paths:
     $ref: "./platform-core.openapi.yaml#/paths/~1auth~1logout"
   /auth/logout-all:
     $ref: "./platform-core.openapi.yaml#/paths/~1auth~1logout-all"
+  /auth/sessions/current/device:
+    patch:
+      tags: [Authentication]
+      operationId: updateCurrentSessionDevice
+      summary: Update device labels for the current authenticated session
+      description: 'Updates only device_name and device_type on the Bearer-authenticated current session. At least one field required; omitted fields unchanged. No client-supplied session/user ID or query parameters accepted. Does not log out users, rotate tokens, extend expiry, create sessions or modify other sessions. Login/signup and refresh unchanged. Device labels are untrusted display metadata, not authorization inputs.'
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                deviceName: {type: string, minLength: 1, maxLength: 50, description: Trimmed nonempty label without control characters, example: Samsung Galaxy S24}
+                deviceType: {type: string, minLength: 1, maxLength: 100, description: Trimmed nonempty platform label without control characters, example: android}
+      responses:
+        '200':
+          description: Session device details updated successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean, enum: [true]}
+                  message: {type: string}
+                  requestId: {type: string}
+                  timestamp: {type: string, format: date-time}
+                  data:
+                    type: object
+                    properties:
+                      session:
+                        type: object
+                        properties:
+                          id: {type: string, format: uuid}
+                          current: {type: boolean, enum: [true]}
+                          deviceName: {type: string, nullable: true}
+                          deviceType: {type: string, nullable: true}
+                          ipAddress: {type: string, nullable: true}
+                          userAgent: {type: string, nullable: true}
+                          createdAt: {type: string, format: date-time}
+                          expiresAt: {type: string, format: date-time}
+        '400': {description: 'Invalid or empty body, unknown fields, control characters or query parameters'}
+        '401': {description: Authentication required or current session unavailable/expired}
+        '500': {description: Unexpected server error}
   /auth/sessions:
     $ref: "./platform-core.openapi.yaml#/paths/~1auth~1sessions"
   "/auth/sessions/{sessionId}":
