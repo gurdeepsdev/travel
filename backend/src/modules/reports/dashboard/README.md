@@ -51,6 +51,18 @@ Successful reads, permission denials, missing reports, conflicts and reviews are
 
 Only report records/review history/audit are mutated. No automatic user suspension, account/post/message deletion, group/community membership change, notifications, logout or existing app feature changes. No grant or deployment performed.
 
+## User report history
+
+Dashboard: `GET /api/app-users/{userId}/reports`. Internal: `GET /api/v1/integrations/dashboard/app-reports/users/{userId}/history`.
+
+Uses existing reports signing credentials and `reports:read`; no new grant or message-text permission required. Apply migration `105_user_report_history.sql` before updated backend code; it extends access audit with HISTORY, target user and scope, plus history indexes. It grants no permissions and changes no report/account data.
+
+Scopes: `received` (default) covers reports against the account and its posts/messages; `submitted` covers reports filed by this user across all five types; `owned-entities` covers groups/communities currently owned by this user. Retained soft-deleted targets remain attributable; hard-deleted history cannot be reconstructed. Group/community reports are not implicitly personal received misconduct.
+
+Optional filters: type, status (default ALL), createdFrom/createdTo. Pagination: limit1–50 (default20), cursor bound to reviewer/user/scope/filters/limit. Response data: userId, scope, reports, pagination, summary `{total, byType, byStatus}`. Every type/status bucket is present, including zeros. Counts cover the complete filtered result, ignoring cursor/limit; counts/page use one SQL snapshot. Legacy REJECTED appears as DISMISSED. Existing general queue still defaults to PENDING.
+
+Mandatory HISTORY audit stores target_user_id, history_scope, outcome and page result_count. Audit failures fail closed. Reads never change reports, reviews, users, sessions or content. No target message text, contacts or sessions are included. Separate dashboard Swagger documents the public endpoint; mobile Swagger is unchanged.
+
 ## Local tests
 
 ```sh

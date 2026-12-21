@@ -1,4 +1,5 @@
 import app from "./app.js";
+import {startModerationWorker,stopModerationWorker} from './realtime/moderation.worker.js';
 import { startNotificationOutboxWorker, stopNotificationOutboxWorker } from './realtime/notification-outbox.worker.js';
 import { startNotificationPushWorker, stopNotificationPushWorker } from './realtime/notification-push.worker.js';
 import {startChatPushWorker,stopChatPushWorker} from './realtime/chat-push.worker.js';
@@ -29,6 +30,7 @@ async function bootstrap() {
   initializeRealtimeServer(httpServer);
   startEngagementOutboxWorker();
   startChatOutboxWorker();
+  startModerationWorker();
   startChatPushWorker();
   startNotificationOutboxWorker();
   startNotificationPushWorker();
@@ -42,6 +44,7 @@ async function bootstrap() {
   const shutdown = () => {
     stopEngagementOutboxWorker();
     stopChatOutboxWorker();
+    stopModerationWorker();
     stopChatPushWorker();
     stopNotificationOutboxWorker();
     stopNotificationPushWorker();

@@ -6,6 +6,7 @@ import logger from "../core/logger/logger.js";
 import { AuthContextService } from "../modules/auth/services/index.js";
 import PostAccessService from "../modules/posts/services/post-access.service.js";
 import { registerChatTyping } from '../modules/chat/chat-typing.js';
+import {disconnectRestrictedSockets} from '../modules/moderation/dashboard/effects.js';
 
 const POST_ROOM_PREFIX = "post:";
 let io = null;
@@ -43,6 +44,7 @@ function initializeRealtimeServer(httpServer) {
 
       const context = await AuthContextService.authenticate(token);
       socket.data.userId = context.user.id;
+      socket.data.sessionId = context.session.id;
       return next();
     } catch {
       return next(new Error("Authentication failed."));
@@ -59,6 +61,7 @@ function initializeRealtimeServer(httpServer) {
 
     socket.on("post:subscribe", async ({ postId } = {}, acknowledge) => {
       try {
+        await AuthContextService.authenticate(extractToken(socket));
         if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(postId ?? "")) {
           throw new Error("Invalid post ID.");
         }
@@ -81,7 +84,20 @@ function initializeRealtimeServer(httpServer) {
   });
 
   logger.info("Realtime Socket.IO server initialized.");
+  let checking=false;
+  const moderationGuard=setInterval(async()=>{
+    if(checking)return;checking=true;
+    try{await disconnectRestrictedSockets(io);}
+    catch(error){logger.error({code:error.code??'MODERATION_SOCKET_GUARD_FAILED'},'Account restriction socket check failed.');}
+    finally{checking=false;}
+  },2000);
+  moderationGuard.unref();httpServer.once('close',()=>clearInterval(moderationGuard));
   return io;
+}
+
+function disconnectUserSockets(userId){
+  if(!io)throw new Error('Realtime server is not initialized.');
+  io.in(`user:${userId}`).disconnectSockets(true);
 }
 
 function emitPostEngagement(postId, payload) {
@@ -103,6 +119,7 @@ function emitUserEvent(userId, eventName, payload) {
 }
 
 export {
+  disconnectUserSockets,
   emitPostEngagement,
   emitUserEvent,
   initializeRealtimeServer,

@@ -69,6 +69,7 @@ import SessionsRepository from "../repositories/sessions.repository.js";
 import UsersRepository from "../repositories/users.repository.js";
 
 import ProfilesRepository from "../../users/repositories/profiles.repository.js";
+import {assertAccountAllowed} from './account-access.service.js';
 
 class AuthContextService {
   async authenticate(token) {
@@ -98,6 +99,8 @@ class AuthContextService {
     if (!user) {
       throw new InvalidAccessTokenError();
     }
+
+    await assertAccountAllowed(user.id);
 
     const identity = await IdentitiesRepository.findOne(
       "user_id = $1 AND is_primary = true",
