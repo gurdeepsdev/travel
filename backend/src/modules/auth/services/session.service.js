@@ -4,6 +4,7 @@ import JwtService from "../../../core/security/jwt.js";
 import { hashRefreshToken, compareRefreshToken } from "../../../core/security/refresh-token-hash.js";
 
 import SessionsRepository from "../repositories/sessions.repository.js";
+import {withAccountAccess} from './account-access.service.js';
 
 import InvalidRefreshTokenError
 from "../../../core/errors/auth/invalid-refresh-token.error.js";
@@ -27,6 +28,7 @@ class SessionService {
 
     }) {
 
+        return withAccountAccess(user.id, async client => {
         // const sessionId = crypto.randomUUID();
         const sessionId = IdService.uuid();
         const accessToken = JwtService.generateAccessToken({
@@ -74,7 +76,8 @@ class SessionService {
         
             userAgent,
         
-            expiresAt
+            expiresAt,
+            client
         
         });
 
@@ -87,6 +90,8 @@ class SessionService {
             refreshToken
 
         };
+
+        });
 
     }
  
@@ -127,6 +132,7 @@ class SessionService {
         
         }
     
+        return withAccountAccess(session.user_id, async client => {
         const accessToken = JwtService.generateAccessToken({
     
             sub: session.user_id,
@@ -165,7 +171,8 @@ class SessionService {
     
             refreshTokenHash,
     
-            expiresAt
+            expiresAt,
+            client
     
         });
     
@@ -178,6 +185,8 @@ class SessionService {
             refreshToken: newRefreshToken
     
         };
+
+        });
     
     }
 

@@ -41,7 +41,8 @@ class SessionsRepository extends BaseRepository {
 
         userAgent = null,
 
-        expiresAt
+        expiresAt,
+        client
 
     }) {
 
@@ -64,7 +65,7 @@ class SessionsRepository extends BaseRepository {
             RETURNING *
         `;
 
-        const { rows } = await this.query(query, [
+        const { rows } = await (client ?? this).query(query, [
 
             id,
 
@@ -101,7 +102,8 @@ class SessionsRepository extends BaseRepository {
     
         refreshTokenHash,
     
-        expiresAt
+        expiresAt,
+        client
     
     }) {
     
@@ -114,7 +116,7 @@ class SessionsRepository extends BaseRepository {
             RETURNING *
         `;
     
-        const { rows } = await this.query(query, [
+        const { rows } = await (client ?? this).query(query, [
     
             id,
     

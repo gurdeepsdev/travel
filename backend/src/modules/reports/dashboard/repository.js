@@ -36,7 +36,7 @@ async function targetOwner(client,row){
   return (await client.query(`SELECT ${column} AS owner FROM ${table} WHERE id=$1`,[row.target_id])).rows[0]?.owner;
 }
 export function createDashboardReportsRepository(database=Database){return {async execute(identity,action,type,id,query={},input={}){
-  const key=binding(identity,query),after=action==='LIST'?decode(query.cursor,key):null;
+  const key=binding(identity,action==='HISTORY'?{...query,historyUserId:id}:query),after=['LIST','HISTORY'].includes(action)?decode(query.cursor,key):null;
   const result=await database.transaction(async client=>{
     await client.query("SET LOCAL statement_timeout='10s'");await client.query("SET LOCAL TIME ZONE 'UTC'");
     const {rows:[reviewer]}=await client.query(`SELECT r.backend_user_id,r.permissions FROM users.dashboard_report_reviewers r
@@ -46,10 +46,45 @@ export function createDashboardReportsRepository(database=Database){return {asyn
     const messageAllowed=Boolean(canRead&&reviewer.permissions.includes('reports:messages:read')&&action==='DETAIL'&&type==='MESSAGE');
     let messageIncluded=false;
     const audit=async(outcome,count=0)=>client.query(`INSERT INTO users.dashboard_report_access_audit
-      (issuer,dashboard_user_id,backend_user_id,action,report_type,report_id,outcome,message_content_included,result_count)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[identity.issuer,identity.dashboardUserId,reviewer?.backend_user_id??null,action,type??null,id??null,outcome,outcome==='SUCCESS'&&messageIncluded,count]);
+      (issuer,dashboard_user_id,backend_user_id,action,report_type,report_id,outcome,message_content_included,result_count,target_user_id,history_scope)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[identity.issuer,identity.dashboardUserId,reviewer?.backend_user_id??null,action,type??null,action==='HISTORY'?null:id??null,outcome,outcome==='SUCCESS'&&messageIncluded,count,
+        action==='HISTORY'?id:null,action==='HISTORY'?query.scope:null]);
     const reject=async(status,code,message,outcome)=>{await audit(outcome);return {error:fail(status,code,message)};};
     if(!canRead||(action==='REVIEW'&&!canReview))return reject(403,'FORBIDDEN','Report permission is required.','DENIED');
+    if(action==='HISTORY'){
+      const {rows:users}=await client.query('SELECT id FROM auth.users WHERE id=$1',[id]);
+      if(!users.length)return reject(404,'NOT_FOUND','App user not found.','NOT_FOUND');
+      // Summary and page share one statement snapshot; cursor applies only to the page.
+      const {rows:[result]}=await client.query(`WITH filtered AS MATERIALIZED (
+        ${base} WHERE (
+          ($1='submitted' AND q.reporter_id=$2::uuid)
+          OR ($1='received' AND (
+            (q.report_type='USER' AND q.target_id=$2::uuid)
+            OR (q.report_type='POST' AND EXISTS(SELECT 1 FROM explore.posts p WHERE p.id=q.target_id AND p.user_id=$2::uuid))
+            OR (q.report_type='MESSAGE' AND EXISTS(SELECT 1 FROM chat.chat_messages m WHERE m.id=q.target_id AND m.sent_by=$2::uuid))
+          ))
+          OR ($1='owned-entities' AND (
+            (q.report_type='GROUP' AND EXISTS(SELECT 1 FROM groups.groups g WHERE g.id=q.target_id AND g.owner_id=$2::uuid))
+            OR (q.report_type='COMMUNITY' AND EXISTS(SELECT 1 FROM community.communities c WHERE c.id=q.target_id AND c.owner_id=$2::uuid))
+          ))
+        ) AND ($3::text IS NULL OR q.report_type=$3) AND ($4='ALL' OR q.status=$4)
+          AND ($5::timestamptz IS NULL OR q.created_at>=$5) AND ($6::timestamptz IS NULL OR q.created_at<=$6)
+      ), page AS (
+        SELECT * FROM filtered WHERE ($7::timestamptz IS NULL OR (created_at,id,report_type)<($7,$8::uuid,$9::text))
+        ORDER BY created_at DESC,id DESC,report_type DESC LIMIT $10
+      ) SELECT (SELECT count(*)::text FROM filtered) AS total,
+        COALESCE((SELECT jsonb_object_agg(report_type,count) FROM (SELECT report_type,count(*) FROM filtered GROUP BY report_type) t),'{}'::jsonb) AS by_type,
+        COALESCE((SELECT jsonb_object_agg(status,count) FROM (SELECT status,count(*) FROM filtered GROUP BY status) s),'{}'::jsonb) AS by_status,
+        COALESCE((SELECT jsonb_agg(p ORDER BY p.created_at DESC,p.id DESC,p.report_type DESC) FROM page p),'[]'::jsonb) AS items`,
+      [query.scope,id,query.type??null,query.status,query.createdFrom??null,query.createdTo??null,
+        after?.createdAt??null,after?.id??null,after?.type??null,query.limit+1]);
+      const page=result.items.slice(0,query.limit),last=page.at(-1),hasMore=result.items.length>query.limit;
+      const byType=Object.fromEntries(Object.keys(sources).map(type=>[type,Number(result.by_type[type]??0)]));
+      const byStatus=Object.fromEntries(['PENDING','UNDER_REVIEW','RESOLVED','DISMISSED'].map(status=>[status,Number(result.by_status[status]??0)]));
+      await audit('SUCCESS',page.length);
+      return {data:{userId:id,scope:query.scope,summary:{total:Number(result.total),byType,byStatus},reports:page.map(map),
+        pagination:{hasMore,nextCursor:hasMore?Buffer.from(JSON.stringify({key,createdAt:last.cursor_time,id:last.id,type:last.report_type})).toString('base64url'):null}}};
+    }
     if(action==='LIST'){
       const search=query.search?.replace(/[\\%_]/g,'\\$&');
       const {rows}=await client.query(`${base} WHERE ($1::text IS NULL OR q.report_type=$1)

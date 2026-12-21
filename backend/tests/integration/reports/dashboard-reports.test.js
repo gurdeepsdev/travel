@@ -29,6 +29,7 @@ const call=(method,suffix='',body,claims={},options={})=>{const path=prefix+suff
 const review=(type,input={})=>call('patch',`/${type}/${reports[type]}/review`,{status:'RESOLVED',expectedStatus:'PENDING',message:'Reviewed, no automated action.',...input});
 const submit=(type,id,user=reporter,input={reasonCode:'SPAM',description:'Report detail'})=>request(app).post(`/api/v1/${type==='GROUP'?'groups':'communities'}/${id}/reports`).set('x-test-user',user).send(input);
 const migration=readFileSync(new URL('../../../src/database/migrations/104_dashboard_reports.sql',import.meta.url),'utf8');
+const historyMigration=readFileSync(new URL('../../../src/database/migrations/105_user_report_history.sql',import.meta.url),'utf8');
 const all=['reports:read','reports:review','reports:messages:read'];
 (process.env.RUN_DASHBOARD_REPORTS_DB_TESTS==='1'?describe:describe.skip)('five-type reports on isolated PostgreSQL',()=>{
   beforeAll(async()=>{
@@ -49,7 +50,7 @@ const all=['reports:read','reports:review','reports:messages:read'];
       CREATE TABLE users.users_reports(id uuid PRIMARY KEY,reporter_user_id uuid,reported_user_id uuid,reported_post_id uuid,reason_code text,description varchar(500),
         status text NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','UNDER_REVIEW','RESOLVED','REJECTED')),reviewed_by uuid,reviewed_at timestamptz,resolution_note varchar(500),created_at timestamp DEFAULT '2026-12-10 12:00:00.123456',updated_at timestamptz DEFAULT now());
       CREATE TABLE chat.message_reports(id uuid PRIMARY KEY,message_id uuid,reporter_id uuid,reason_code text,description varchar(2000),status text DEFAULT 'PENDING',created_at timestamptz DEFAULT '2026-12-10T12:00:00.123456Z');`);
-    await pool.query(migration);process.env.REPORTS_DASHBOARD_ISSUER='reports-uat';process.env.REPORTS_DASHBOARD_PUBLIC_KEY=publicKey.export({type:'spki',format:'pem'});
+    await pool.query(migration);await pool.query(historyMigration);process.env.REPORTS_DASHBOARD_ISSUER='reports-uat';process.env.REPORTS_DASHBOARD_PUBLIC_KEY=publicKey.export({type:'spki',format:'pem'});
   },30000);
   afterAll(async()=>{process.env=saved;await pool?.end();if(directory){try{execFileSync('pg_ctl',['-D',`${directory}/data`,'-m','fast','-w','stop'],{stdio:'pipe'});}finally{rmSync(directory,{recursive:true,force:true});}}});
   beforeEach(async()=>{
@@ -157,5 +158,71 @@ const all=['reports:read','reports:review','reports:messages:read'];
     expect((await submit('GROUP',group)).status).toBe(200);
     await pool.query("UPDATE users.entity_reports SET status='RESOLVED' WHERE id=$1",[reports.GROUP]);
     expect((await submit('GROUP',group)).status).toBe(429);
+  });
+  const history=(user,query='')=>call('get',`/users/${user}/history${query}`);
+  test('history separates received, submitted and owned-entities with zero-filled full counts',async()=>{
+    const received=await history(owner);expect(received.status).toBe(200);
+    expect(received.body.data.summary).toEqual({total:3,byType:{USER:1,POST:1,MESSAGE:1,GROUP:0,COMMUNITY:0},byStatus:{PENDING:3,UNDER_REVIEW:0,RESOLVED:0,DISMISSED:0}});
+    const submitted=await history(reporter,'?scope=submitted');expect(submitted.body.data.summary.total).toBe(5);
+    expect(submitted.body.data.summary.byType).toEqual({USER:1,POST:1,MESSAGE:1,GROUP:1,COMMUNITY:1});
+    const owned=await history(owner,'?scope=owned-entities');expect(owned.body.data.summary.total).toBe(2);
+    expect(owned.body.data.reports.map(r=>r.type).sort()).toEqual(['COMMUNITY','GROUP']);
+    const empty=await history(reviewer);expect(empty.status).toBe(200);expect(empty.body.data.summary.total).toBe(0);
+    expect(empty.body.data.summary.byStatus).toEqual({PENDING:0,UNDER_REVIEW:0,RESOLVED:0,DISMISSED:0});
+  });
+  test('history pagination preserves complete counts and typed keys across UUID/time collisions',async()=>{
+    const seen=[];let cursor;
+    do{
+      const response=await history(reporter,`?scope=submitted&limit=1${cursor?'&cursor='+encodeURIComponent(cursor):''}`);
+      expect(response.status).toBe(200);expect(response.body.data.summary.total).toBe(5);
+      seen.push(...response.body.data.reports.map(r=>`${r.type}:${r.id}`));cursor=response.body.data.pagination.nextCursor;
+    }while(cursor);
+    expect(new Set(seen).size).toBe(5);
+  });
+  test('history applies status/type/date filters to both summary and page and normalizes legacy dismissal',async()=>{
+    await review('USER',{status:'DISMISSED'});await review('POST',{status:'UNDER_REVIEW'});await review('MESSAGE');
+    const all=await history(owner);expect(all.body.data.summary.byStatus).toEqual({PENDING:0,UNDER_REVIEW:1,RESOLVED:1,DISMISSED:1});
+    const dismissed=await history(owner,'?status=DISMISSED');expect(dismissed.body.data.summary.total).toBe(1);expect(dismissed.body.data.summary.byType.USER).toBe(1);
+    expect(dismissed.body.data.reports[0].status).toBe('DISMISSED');
+    const filtered=await history(owner,'?type=POST&status=UNDER_REVIEW');expect(filtered.body.data.summary.total).toBe(1);expect(filtered.body.data.reports[0].type).toBe('POST');
+    expect((await history(owner,'?createdFrom=2027-01-01T00%3A00%3A00Z')).body.data.summary.total).toBe(0);
+    expect((await history(owner,'?createdTo=2026-01-01T00%3A00%3A00Z')).body.data.summary.total).toBe(0);
+    expect((await history(owner,'?scope=owned-entities&type=POST')).body.data.summary.total).toBe(0);
+  });
+  test('history cursors bind user, scope, filters, page size, reviewer and endpoint',async()=>{
+    const first=await history(reporter,'?scope=submitted&limit=1'),cursor=encodeURIComponent(first.body.data.pagination.nextCursor);
+    for(const suffix of [`/users/${owner}/history?scope=submitted&limit=1&cursor=${cursor}`,`/users/${reporter}/history?scope=received&limit=1&cursor=${cursor}`,
+      `/users/${reporter}/history?scope=submitted&limit=2&cursor=${cursor}`,`/users/${reporter}/history?scope=submitted&limit=1&type=USER&cursor=${cursor}`,`?limit=1&cursor=${cursor}`])expect((await call('get',suffix)).status).toBe(400);
+    await pool.query("INSERT INTO users.dashboard_report_reviewers VALUES('reports-uat','2',$1,ARRAY['reports:read'],true)",[owner]);
+    expect((await call('get',`/users/${reporter}/history?scope=submitted&limit=1&cursor=${cursor}`,undefined,{}, {subject:'2'})).status).toBe(400);
+  });
+  test('history uses current stored ownership, retains soft-deleted target attribution and excludes unrelated entities',async()=>{
+    await pool.query('UPDATE explore.posts SET deleted_at=now()');await pool.query('UPDATE groups.groups SET deleted_at=now()');await pool.query('UPDATE chat.chat_messages SET deleted_at=now()');
+    expect((await history(owner)).body.data.summary.total).toBe(3);
+    expect((await history(owner,'?scope=owned-entities')).body.data.summary.total).toBe(2);
+    await pool.query('UPDATE groups.groups SET owner_id=$1',[reporter]);
+    expect((await history(owner,'?scope=owned-entities')).body.data.summary.total).toBe(1);
+    expect((await history(reporter,'?scope=owned-entities')).body.data.summary.byType.GROUP).toBe(1);
+  });
+  test('history is business-read-only, excludes target/message content and records scoped access audit',async()=>{
+    const tables=['auth.users','auth.sessions','users.users_reports','chat.message_reports','users.entity_reports','users.dashboard_report_reviews'];
+    const snapshot=()=>Promise.all(tables.map(async table=>(await pool.query(`SELECT * FROM ${table}`)).rows));const before=await snapshot();
+    const response=await history(owner,'?limit=1');expect(response.status).toBe(200);
+    expect(JSON.stringify(response.body)).not.toMatch(/Secret reported message|Private caption|private-refresh/);expect(await snapshot()).toEqual(before);
+    const [row]=(await pool.query("SELECT * FROM users.dashboard_report_access_audit WHERE action='HISTORY'")).rows;
+    expect(row).toMatchObject({target_user_id:owner,history_scope:'received',report_id:null,report_type:null,result_count:1,message_content_included:false,outcome:'SUCCESS'});
+    failAudit=true;const failed=await history(owner);expect(failed.status).toBe(500);expect(failed.body).not.toHaveProperty('data');
+  });
+  test('history requires reports:read, audits denied/missing users and returns empty history for existing users',async()=>{
+    await pool.query("UPDATE users.dashboard_report_reviewers SET permissions=ARRAY['reports:read']");expect((await history(owner)).status).toBe(200);
+    expect((await history(randomUUID())).status).toBe(404);
+    await pool.query("UPDATE users.dashboard_report_reviewers SET permissions=ARRAY['reports:review']");expect((await history(owner)).status).toBe(403);
+    expect((await pool.query("SELECT outcome FROM users.dashboard_report_access_audit WHERE action='HISTORY' ORDER BY created_at")).rows.map(r=>r.outcome)).toEqual(['SUCCESS','NOT_FOUND','DENIED']);
+  });
+  test('history rejects invalid parameters and remains GET-only; migration is repeatable',async()=>{
+    for(const suffix of ['/users/bad/history',`/users/${owner}/history?scope=all`,`/users/${owner}/history?limit=51`,`/users/${owner}/history?reporterId=${reporter}`,
+      `/users/${owner}/history?createdFrom=2027-01-01T00%3A00%3A00Z&createdTo=2026-01-01T00%3A00%3A00Z`])expect((await call('get',suffix)).status).toBe(400);
+    expect((await call('patch',`/users/${owner}/history`,{scope:'submitted'})).status).toBe(404);
+    await pool.query(historyMigration);expect((await history(owner)).status).toBe(200);
   });
 });

@@ -125,9 +125,9 @@ LIMIT 1
   async softDeleteOwned({
     postId,
     userId,
+    client: transactionClient,
   }) {
-    return Database.transaction(
-      async (client) => {
+    const remove = async (client) => {
         const repostResult = await client.query(
           `SELECT repost.shared_post_id
            FROM explore.post_reshare repost
@@ -222,8 +222,8 @@ LIMIT 1
           storage_sync_assets:
             assetResult.rows,
         };
-      },
-    );
+      };
+    return transactionClient ? remove(transactionClient) : Database.transaction(remove);
   }
 }
 
