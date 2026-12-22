@@ -25,6 +25,8 @@ jest.unstable_mockModule('../../../src/middleware/auth.middleware.js',()=>({defa
 const {default:repository}=await import('../../../src/modules/notifications/notification.repository.js');
 const {default:connections}=await import('../../../src/modules/users/repositories/connections.repository.js');
 const {default:postReactions}=await import('../../../src/modules/posts/repositories/post-reactions.repository.js');
+const {default:postComments}=await import('../../../src/modules/posts/repositories/post-comments.repository.js');
+const {createFcmSender}=await import('../../../src/modules/notifications/notification-fcm.service.js');
 const {default:router}=await import('../../../src/modules/notifications/notification.routes.js');
 const {processNotificationOutbox}=await import('../../../src/realtime/notification-outbox.worker.js');
 const {processNotificationPush}=await import('../../../src/realtime/notification-push.worker.js');
@@ -55,11 +57,15 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
       CREATE FUNCTION public.set_updated_at() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at=CURRENT_TIMESTAMP; RETURN NEW; END $$;`);
     await pool.query(readFileSync(new URL('../../../src/database/migrations/051_create_user_connections.sql',import.meta.url),'utf8'));
     await pool.query(`CREATE SCHEMA explore;
-      CREATE TABLE explore.posts(id uuid PRIMARY KEY,user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,deleted_at timestamp);
+      CREATE TABLE explore.posts(id uuid PRIMARY KEY,user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,deleted_at timestamp,comment_count int NOT NULL DEFAULT 0,updated_at timestamp DEFAULT now());
+      CREATE TABLE explore.comments(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),post_id uuid REFERENCES explore.posts(id) ON DELETE CASCADE,
+        user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,comment varchar(250),parent_comment_id uuid REFERENCES explore.comments(id) ON DELETE CASCADE,
+        like_count bigint DEFAULT 0,created_at timestamp DEFAULT clock_timestamp(),updated_at timestamp DEFAULT clock_timestamp());
       CREATE TABLE explore.post_likes(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),post_id uuid REFERENCES explore.posts(id) ON DELETE CASCADE,
         user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,reaction_type varchar NOT NULL,
         created_at timestamp DEFAULT clock_timestamp(),updated_at timestamp DEFAULT clock_timestamp(),UNIQUE(post_id,user_id));`);
     await pool.query('CREATE TABLE chat.conversations(id uuid PRIMARY KEY,group_id uuid,community_id uuid)');
+    await pool.query(readFileSync(new URL('../../../src/database/migrations/050_create_post_comment_count_trigger.sql',import.meta.url),'utf8'));
     const seededUser=randomUUID(),seededSession=randomUUID(),seededDevice=randomUUID();
     await pool.query("INSERT INTO auth.users VALUES($1,'ACTIVE')",[seededUser]);
     await pool.query("INSERT INTO auth.sessions VALUES($1,$2,CURRENT_TIMESTAMP+INTERVAL '1 day')",[seededSession,seededUser]);
@@ -115,6 +121,62 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
   });
   const newPost=async(owner=user)=>{const id=randomUUID();await pool.query('INSERT INTO explore.posts(id,user_id) VALUES($1,$2)',[id,owner]);return id;};
   const react=(postId,userId=actor,reactionType='LOVE')=>postReactions.upsertReactionWithSummary({postId,userId,reactionType});
+  const comment=(postId,userId=actor,parentCommentId=null)=>postComments.create({postId,userId,parentCommentId,comment:'Private comment body'});
+  test('comment creation emits a comment event with actor name and post/comment navigation, never reaction copy',async()=>{
+    await pool.query('UPDATE users.profiles SET display_name=$2 WHERE user_id=$1',[actor,'Sparsh']);
+    const post=await newPost(),created=await comment(post);
+    expect(created).toMatchObject({post_id:post,user_id:actor,comment:'Private comment body'});
+    expect((await postComments.countByPostId(post))).toBe(1);expect((await pool.query('SELECT comment_count FROM explore.posts WHERE id=$1',[post])).rows[0].comment_count).toBe(1);
+    const list=(await repository.list(user,{limit:20})).notifications;expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({type:'POST_COMMENT_RECEIVED',title:'New comment',body:'Sparsh commented on your post.',target:{type:'COMMENT',id:created.id},
+      navigation:{screen:'POST',deepLink:`https://artictern.com/post/${post}`,params:{postId:post,commentId:created.id}}});
+    const emit=jest.fn();await processNotificationOutbox(emit);expect(emit).toHaveBeenCalledWith(user,'notification.created',expect.objectContaining({notification:expect.objectContaining({body:'Sparsh commented on your post.'})}));
+    expect(list[0].body).not.toMatch(/reacted|Private comment body/);expect((await repository.list(actor,{limit:20})).notifications).toEqual([]);
+  });
+  test('reply notifies parent author and distinct post owner with correct wording; overlapping roles produce one reply alert',async()=>{
+    const post=await newPost(),parent=await comment(post,other);await pool.query('TRUNCATE notification.notifications CASCADE');
+    const created=await comment(post,actor,parent.id),stored=(await pool.query('SELECT * FROM notification.notifications')).rows;
+    expect(stored).toHaveLength(2);expect(stored.find(n=>n.user_id===user).type).toBe('POST_COMMENT_RECEIVED');expect(stored.find(n=>n.user_id===other).type).toBe('COMMENT_REPLY_RECEIVED');
+    const reply=(await repository.list(other,{limit:20})).notifications[0];expect(reply.body).toContain('replied to your comment.');expect(reply.navigation.params).toEqual({postId:post,commentId:created.id,parentCommentId:parent.id});
+    const ownParent=await comment(post,user);await pool.query('TRUNCATE notification.notifications CASCADE');await comment(post,actor,ownParent.id);
+    const single=(await pool.query('SELECT * FROM notification.notifications')).rows;expect(single).toHaveLength(1);expect(single[0]).toMatchObject({user_id:user,type:'COMMENT_REPLY_RECEIVED'});
+  });
+  test('self comments and blocked/inactive/deleted-profile recipients do not receive comment pushes',async()=>{
+    const post=await newPost();await comment(post,user);expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(0);
+    for(const direction of [[user,actor],[actor,user]]){
+      await pool.query('INSERT INTO users.blocked_users VALUES($1,$2)',direction);await comment(post);await pool.query('DELETE FROM users.blocked_users');
+    }
+    await pool.query("UPDATE auth.users SET status='INACTIVE' WHERE id=$1",[user]);await comment(post);await pool.query("UPDATE auth.users SET status='ACTIVE' WHERE id=$1",[user]);
+    await pool.query('UPDATE users.profiles SET deleted_at=now() WHERE user_id=$1',[user]);await comment(post);
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(0);expect((await postComments.countByPostId(post))).toBe(5);
+  });
+  test('comment notification failure rolls back the comment and count; invalid parent inserts nothing',async()=>{
+    const post=await newPost();expect(await comment(post,actor,randomUUID())).toBeNull();failJournal=true;
+    await expect(comment(post)).rejects.toThrow('journal unavailable');expect((await postComments.countByPostId(post))).toBe(0);
+    expect((await pool.query('SELECT comment_count FROM explore.posts WHERE id=$1',[post])).rows[0].comment_count).toBe(0);
+    for(const table of ['notification.notifications','notification.event_outbox','notification.push_outbox'])expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(0);
+  });
+  test('comment push honors preferences and sends actor/action plus exact comment navigation through direct FCM',async()=>{
+    process.env.NOTIFICATION_PUSH_ENABLED='true';process.env.NOTIFICATION_FCM_PROJECT_ID='artictern-7a286';process.env.NOTIFICATION_FCM_CREDENTIALS_FILE='/test/unused-key.json';
+    await pool.query('UPDATE users.profiles SET display_name=$2 WHERE user_id=$1',[actor,'Sparsh']);
+    await pool.query("INSERT INTO chat.push_devices(id,user_id,session_id,platform,token,token_hash) VALUES($1,$2,$3,'android','test-comment-device-token','test-comment-hash')",[randomUUID(),user,session]);
+    const post=await newPost(),created=await comment(post),http={post:jest.fn().mockResolvedValue({status:200})},Auth=jest.fn(function(){this.getAccessToken=async()=>'test-oauth';});
+    await processNotificationPush(createFcmSender({Auth,http}));expect(http.post).toHaveBeenCalledTimes(1);
+    const message=http.post.mock.calls[0][1].message;expect(message.notification).toEqual({title:'New comment',body:'Sparsh commented on your post.'});
+    expect(message.data).toMatchObject({type:'POST_COMMENT_RECEIVED',targetType:'COMMENT',targetId:created.id,postId:post,commentId:created.id,navigationScreen:'POST',deepLink:`https://artictern.com/post/${post}`});
+    expect(JSON.stringify(message)).not.toContain('Private comment body');
+    await repository.updatePreferences(user,[{category:'EXPLORE',inApp:false,push:false}]);await comment(post);
+    expect((await repository.list(user,{limit:20})).notifications).toHaveLength(1);expect((await pool.query('SELECT * FROM notification.push_outbox')).rows).toHaveLength(1);
+  });
+  test('deleted comments or posts suppress delayed comment pushes without changing unread/history policy',async()=>{
+    process.env.NOTIFICATION_PUSH_ENABLED='true';process.env.NOTIFICATION_FCM_PROJECT_ID='artictern-7a286';process.env.NOTIFICATION_FCM_CREDENTIALS_FILE='/test/unused-key.json';
+    await pool.query("INSERT INTO chat.push_devices(id,user_id,session_id,platform,token,token_hash) VALUES($1,$2,$3,'android','test-comment-device-token','test-comment-hash')",[randomUUID(),user,session]);
+    const first=await newPost(),created=await comment(first),second=await newPost();await comment(second);
+    await pool.query('DELETE FROM explore.comments WHERE id=$1',[created.id]);await pool.query('UPDATE explore.posts SET deleted_at=now() WHERE id=$1',[second]);
+    const send=jest.fn();await processNotificationPush(send);expect(send).not.toHaveBeenCalled();
+    expect((await pool.query('SELECT failure_code FROM notification.push_outbox')).rows.map(r=>r.failure_code)).toEqual(['SUPPRESSED','SUPPRESSED']);
+    const history=(await repository.list(user,{limit:20})).notifications;expect(history).toHaveLength(2);expect(history.every(n=>n.navigation.deepLink===null)).toBe(true);
+  });
   test('new post reaction notifies the owner with a POST target and preserves summary response',async()=>{
     await pool.query('UPDATE users.profiles SET display_name=$2 WHERE user_id=$1',[actor,'Sparsh Tandon']);
     const post=await newPost();const result=await react(post);

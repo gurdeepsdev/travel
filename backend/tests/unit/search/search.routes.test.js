@@ -1,6 +1,8 @@
 import { jest } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
+import {readFileSync} from 'node:fs';
+import yaml from 'js-yaml';
 const searchFeed=jest.fn(),searchChat=jest.fn();
 jest.unstable_mockModule('../../../src/modules/search/search.service.js',()=>({searchFeed,searchChat}));
 jest.unstable_mockModule('../../../src/middleware/auth.middleware.js',()=>({default:{authenticate:(req,res,next)=>{
@@ -30,4 +32,22 @@ test('tab/scope/id/archived validation rejects unsupported combinations',async()
 test('errors propagate without returning fake success',async()=>{
   searchChat.mockRejectedValue({statusCode:404,code:'CHAT.CONVERSATION_NOT_FOUND'});
   await request(app).get('/api/v1/chat/search?q=ab').set('Authorization','Bearer test').expect(404);
+});
+test.each(['cities','places'])('%s search preserves Google city identifiers in the existing success envelope',async type=>{
+  const city={id:'22222222-2222-4222-8222-222222222222',name:'Delhi',googleCityPlaceId:'ChIJ-search-delhi'};
+  const results=type==='cities'?[city]:[{id:'33333333-3333-4333-8333-333333333333',name:'Red Fort',city}];
+  const data={q:'delhi',type,results,pagination:{hasMore:false,nextCursor:null}};searchFeed.mockResolvedValue(data);
+  const response=await request(app).get(`/api/v1/explore/search?q=delhi&type=${type}`).set('Authorization','Bearer test');
+  expect(response.status).toBe(200);expect(response.body.data).toEqual(data);expect(response.headers['cache-control']).toBe('private, no-store');
+});
+test('source and served Swagger document nullable Google city identifiers at both search result paths',()=>{
+  const docs=['today-apis.yaml','today-apis.bundle.yaml'].map(file=>yaml.load(readFileSync(new URL('../../../'+file,import.meta.url),'utf8')));
+  for(const doc of docs){
+    const city=doc.components.schemas.SearchCity,placeCity=doc.components.schemas.SearchPlace.properties.city;
+    expect(city.required).toContain('googleCityPlaceId');expect(placeCity.required).toContain('googleCityPlaceId');
+    expect(city.properties.googleCityPlaceId).toMatchObject({type:'string',nullable:true});expect(placeCity.properties.googleCityPlaceId).toMatchObject({type:'string',nullable:true});
+    expect(city.properties.id).toEqual({type:'string',format:'uuid'});
+  }
+  expect(docs[0].components.schemas.SearchCity).toEqual(docs[1].components.schemas.SearchCity);
+  expect(docs[0].components.schemas.SearchPlace).toEqual(docs[1].components.schemas.SearchPlace);
 });

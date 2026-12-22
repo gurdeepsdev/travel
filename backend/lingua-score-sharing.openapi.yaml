@@ -1,0 +1,165 @@
+openapi: 3.0.3
+info:
+  title: Local Lingo Score Sharing
+  version: 1.0.0
+  description: Explicit completed-score publication with public HTML/PNG and existing chat TEXT sharing. No automatic external posting or chat mutation.
+servers:
+  - url: https://apitest.artictern.com/api/v1
+tags:
+  - name: Local Lingo Score Sharing
+paths:
+  /lingua/attempts/{attemptId}/share:
+    post:
+      tags: [Local Lingo Score Sharing]
+      operationId: createLinguaScoreShare
+      summary: Create or reuse a public score link and PNG card for an owned completed attempt
+      description: 'App Bearer authentication required. Calling this endpoint explicitly publishes score counts/percentage plus language/lesson title to anyone with the unguessable link. No name, username, user/attempt IDs, answers, progress, itinerary, contact or session data is published. Score is derived only from the completed attempt using existing percentage rounding, never from client input. Empty/omitted body only. A live share is reused without extending expiry (HTTP200 created=false); new, expired or revoked share gets a fresh random token and 30-day expiry (HTTP201). Up to 20 new links/hour/user; reuse does not count. Publication/reuse and metadata-only audit are atomic. No attempt completion/scoring changes or chat messages are produced. Use share.text in existing POST /chat/conversations/{conversationId}/messages with a new clientMessageId for direct/group/community chats; existing authorization/block/membership rules apply. Download cardUrl as PNG for WhatsApp/Instagram native sharing; backend does not post externally or verify delivery. LINGUA_SCORE_SHARE_ORIGIN overrides UAT origin; Host headers are not trusted. Cache-Control private, no-store.'
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: attemptId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '201':
+          description: New share link and score snapshot created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LinguaScoreShareResponse'}
+        '200':
+          description: Existing live link reused without extending expiry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LinguaScoreShareResponse'}
+        '400': {description: Invalid identifier or nonempty/unknown body/query.}
+        '401': {description: Valid app login required.}
+        '403': {description: Account inactive or restricted.}
+        '404': {description: LINGUA_SHARE.NOT_FOUND — missing or non-owned attempt.}
+        '422': {description: LINGUA_SHARE.ATTEMPT_INCOMPLETE — finish the quiz through its existing endpoint first.}
+        '429': {description: LINGUA_SHARE.RATE_LIMITED — 20 new links/hour/user.}
+        '500': {description: Database/audit failure; no partial publication committed.}
+        '503': {description: Invalid public-origin configuration.}
+    delete:
+      tags: [Local Lingo Score Sharing]
+      operationId: revokeLinguaScoreShare
+      summary: Revoke an owned attempt's current score link and card
+      description: 'App Bearer owner only. Empty/omitted body. Idempotent; data.revoked=false when no active unrevoked row exists. Revoke/audit commit together; audit failure rolls back. Old URLs return404 on subsequent origin requests; copies/downloaded images/third-party preview caches and previously sent chat text cannot be erased by this endpoint. Creating a new share rotates the token and never revives old URLs. Does not delete attempts/answers, remove chat messages or change scores.'
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: attemptId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Share revoked or already absent/revoked.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LinguaScoreShareRevokeResponse'}
+        '400': {description: Invalid identifier/body/query.}
+        '401': {description: Valid app login required.}
+        '403': {description: Account inactive or restricted.}
+        '404': {description: Missing or non-owned attempt.}
+        '500': {description: Database/audit failure; revocation not committed.}
+  /lingua/score-shares/{token}:
+    get:
+      tags: [Local Lingo Score Sharing]
+      operationId: viewLinguaScoreShare
+      summary: Public browser/social-preview page for a valid shared score
+      description: 'No login or cookies required. Only sanitized score/language/lesson data, with escaped Open Graph image/title metadata; no answer/review APIs are exposed. Missing, expired, revoked, removed-attempt and inactive/restricted-owner links all return404. Unknown query/body fields are rejected. HTML includes noindex/nofollow/noarchive, no-referrer and a restrictive CSP. No third-party scripts, image fetches or public view audit writes. Page/card share a 120 requests/minute/IP process-local rate limit; correct per-client IP depends on trusted proxy configuration. Revocation is checked on every origin request; no-store does not erase external caches.'
+      security: []
+      parameters:
+        - {name: token, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}}
+      responses:
+        '200':
+          description: Public HTML score preview with Open Graph PNG metadata.
+          content:
+            text/html:
+              schema: {type: string}
+        '400': {description: Malformed token or unsupported query/body.}
+        '404': {description: Score share unavailable.}
+        '429': {description: Public preview/card rate limit exceeded.}
+        '500': {description: Database/HTML rendering failure.}
+        '503': {description: Invalid public-origin configuration.}
+  /lingua/score-shares/{token}/card.png:
+    get:
+      tags: [Local Lingo Score Sharing]
+      operationId: getLinguaScoreShareCard
+      summary: Download a public Local Lingo PNG score card for native sharing
+      description: 'Public 1200x630 image/png with a fixed safe filename. Same live-link/owner checks and shared process-local IP rate limit as the HTML preview. Controlled SVG-to-PNG rendering with escaped/truncated labels, no remote assets or user photos. All requests check revocation before rendering; Cache-Control private, no-store. Font is installed in backend Docker image. The app downloads this file and invokes platform sharing; Instagram image/file sharing requires frontend native integration, not just sharing a URL.'
+      security: []
+      parameters:
+        - {name: token, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}}
+      responses:
+        '200':
+          description: Actual PNG image for download/native share sheet.
+          content:
+            image/png:
+              schema: {type: string, format: binary}
+        '400': {description: Malformed token or unsupported query/body.}
+        '404': {description: Score share unavailable.}
+        '429': {description: Public preview/card rate limit exceeded.}
+        '500': {description: Database/image rendering failure.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    LinguaScoreShare:
+      type: object
+      required: [url, cardUrl, text, languageName, lessonTitle, score, expiresAt, card]
+      properties:
+        url: {type: string, format: uri}
+        cardUrl: {type: string, format: uri}
+        text: {type: string, description: Ready-to-share plain text including the link; send through existing chat TEXT endpoint.}
+        languageName: {type: string}
+        lessonTitle: {type: string}
+        score:
+          type: object
+          required: [correctCount, questionCount, percentage]
+          properties:
+            correctCount: {type: integer, minimum: 0}
+            questionCount: {type: integer, minimum: 1}
+            percentage: {type: number, minimum: 0, maximum: 100}
+        expiresAt: {type: string, format: date-time}
+        card:
+          type: object
+          required: [mimeType, fileName, width, height]
+          properties:
+            mimeType: {type: string, enum: [image/png]}
+            fileName: {type: string, enum: [artictern-local-lingo-score.png]}
+            width: {type: integer, enum: [1200]}
+            height: {type: integer, enum: [630]}
+    LinguaScoreShareSuccess:
+      type: object
+      required: [success, message, data, requestId, timestamp]
+      properties:
+        success: {type: boolean, enum: [true]}
+        message: {type: string}
+        data: {type: object}
+        requestId: {type: string}
+        timestamp: {type: string, format: date-time}
+    LinguaScoreShareResponse:
+      allOf:
+        - {$ref: '#/components/schemas/LinguaScoreShareSuccess'}
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [share, created]
+              properties:
+                share: {$ref: '#/components/schemas/LinguaScoreShare'}
+                created: {type: boolean}
+    LinguaScoreShareRevokeResponse:
+      allOf:
+        - {$ref: '#/components/schemas/LinguaScoreShareSuccess'}
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [revoked]
+              properties:
+                revoked: {type: boolean}

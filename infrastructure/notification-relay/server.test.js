@@ -102,3 +102,19 @@ test('backend generic and chat signatures interoperate with the relay over real 
   assert.equal(sent.length,2);assert.equal(f.authCalls(),2);
   assert.equal(sent[0].message.data.notificationId,input.notificationId);assert.equal(sent[1].message.data.eventId,'123');
 });
+test('signed typed display copy and comment navigation reach Firebase unchanged for generic and chat pushes',async t=>{
+  const messages=[];const f=await fixture(t,async(_url,options)=>{messages.push(JSON.parse(options.body).message);return new Response('{}',{status:200});});
+  const notification={title:'New comment',body:'Sparsh commented on your post.'};
+  const data={deepLink:`https://artictern.com/post/${input.target.id}`,navigationScreen:'POST',postId:input.target.id,commentId:input.notificationId,parentCommentId:input.target.id,actorUsername:'sparsh'};
+  assert.equal((await f.send({body:JSON.stringify({...input,notification,data})})).status,200);
+  assert.deepEqual(messages[0].notification,notification);assert.equal(messages[0].data.commentId,input.notificationId);assert.equal(messages[0].data.parentCommentId,input.target.id);
+  const chat={kind:'CHAT',token:input.token,conversationId:input.notificationId,messageId:input.target.id,eventId:'123',notification:{title:'New message',body:'Sparsh sent you a message.'}};
+  assert.equal((await f.send({body:JSON.stringify(chat)})).status,200);assert.deepEqual(messages[1].notification,chat.notification);
+});
+test('malformed display copy is rejected before OAuth or Firebase without changing legacy payload support',async t=>{
+  const f=await fixture(t,()=>{throw Error('Must not send');});
+  for(const notification of [null,[],{}, {title:'',body:'text'}, {title:'x'.repeat(81),body:'text'}, {title:'Title',body:'x'.repeat(241)},
+    {title:'Title',body:'control\ntext'}, {title:'Title',body:'text\u202e'}, {title:'Title',body:'text',image:'https://evil.test'}])
+    assert.equal((await f.send({body:JSON.stringify({...input,notification})})).status,400);
+  assert.equal(f.authCalls(),0);
+});

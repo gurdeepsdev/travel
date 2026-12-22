@@ -456,6 +456,11 @@ paths:
         - Post Comments
       summary: Create a comment or reply
       operationId: createPostComment
+      description: >
+        New comments/replies atomically enqueue typed EXPLORE notifications for eligible
+        post/parent-comment owners with actor names and post/comment navigation.
+        Self/blocked/inactive/deleted-profile recipients are excluded; existing preferences
+        and push flags apply. Private comment text is not included in pushes.
 
       security:
         - bearerAuth: []

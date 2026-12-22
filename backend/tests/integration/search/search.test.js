@@ -25,7 +25,7 @@ const migration=readFileSync(new URL('../../../src/database/migrations/098_feed_
       CREATE TABLE users.connections(user_low_id uuid,user_high_id uuid);
       CREATE TABLE users.blocked_users(user_id uuid,blocked_user_id uuid);
       CREATE TABLE poi.countries(id uuid PRIMARY KEY,name text,code text,is_active boolean DEFAULT true);
-      CREATE TABLE poi.cities(id uuid PRIMARY KEY,country_id uuid,name text,official_name text,latitude float8,longitude float8,icon_asset_id uuid,is_active boolean DEFAULT true,created_at timestamp DEFAULT '2026-12-08');
+      CREATE TABLE poi.cities(id uuid PRIMARY KEY,country_id uuid,name text,official_name text,latitude float8,longitude float8,icon_asset_id uuid,is_active boolean DEFAULT true,created_at timestamp DEFAULT '2026-12-08',provider text,provider_id text);
       CREATE TABLE poi.places(id uuid PRIMARY KEY,city_id uuid,country_id uuid,name text,latitude float8,longitude float8,media_id uuid,is_closed boolean DEFAULT false,created_at timestamp DEFAULT '2026-12-08');
       CREATE TABLE explore.posts(id uuid PRIMARY KEY,user_id uuid,caption text,visibility text,place_id uuid,city_id uuid,deleted_at timestamp,created_at timestamp DEFAULT '2026-12-08 10:00:00.123456');
       CREATE TABLE groups.groups(id uuid PRIMARY KEY,name text,status text,deleted_at timestamp,cover_asset_id uuid);
@@ -97,6 +97,38 @@ const migration=readFileSync(new URL('../../../src/database/migrations/098_feed_
     expect((await feed('taj','places')).results[0]).toMatchObject({id:id(30),latitude:null,image:null});
     await pool.query('UPDATE poi.places SET is_closed=true');expect((await feed('taj','places')).results).toEqual([]);
     await pool.query('UPDATE poi.countries SET is_active=false');expect((await feed('india','cities')).results).toEqual([]);
+  });
+  test('city results return the stored Google city Place ID without replacing internal IDs or nullable fields',async()=>{
+    await pool.query("UPDATE poi.cities SET provider='GOOGLE_PLACES',provider_id='ChIJ-search-delhi' WHERE id=$1",[id(10)]);
+    const result=(await feed('delhi','cities')).results[0];
+    expect(result).toMatchObject({id:id(10),name:'Delhi',googleCityPlaceId:'ChIJ-search-delhi',officialName:'Delhi',latitude:null,longitude:null,image:null,country:{id:id(20),name:'India',code:'IN'}});
+    expect(result.id).not.toBe(result.googleCityPlaceId);
+  });
+  test('place results carry their actual parent city Google Place ID, not the attraction UUID or another city match',async()=>{
+    await pool.query("UPDATE poi.cities SET provider='GOOGLE_PLACES',provider_id=CASE WHEN id=$1 THEN 'ChIJ-search-delhi' ELSE 'ChIJ-search-agra' END",[id(10)]);
+    const place=(await feed('taj','places')).results[0];
+    expect(place).toMatchObject({id:id(30),name:'Taj Mahal',city:{id:id(11),name:'Agra',googleCityPlaceId:'ChIJ-search-agra'}});
+    expect(place.city.googleCityPlaceId).not.toBe(place.id);expect(place.city.googleCityPlaceId).not.toBe('ChIJ-search-delhi');
+    expect(place.googleCityPlaceId).toBeUndefined();
+  });
+  test.each([
+    [null,null,null],['GOOGLE_PLACES',null,null],['GOOGLE_PLACES','   ',null],
+    ['INTERNAL','not-a-google-id',null],['OTHER','ChIJ-not-google-provider',null],
+    ['GOOGLE_PLACES',' ChIJ-trimmed-city ','ChIJ-trimmed-city'],
+  ])('Google city Place ID is provider-aware and explicitly nullable (%s / %s)',async(provider,providerId,expected)=>{
+    await pool.query('UPDATE poi.cities SET provider=$1,provider_id=$2',[provider,providerId]);
+    const cities=(await feed('india','cities')).results,places=(await feed('taj','places')).results;
+    expect(cities).toHaveLength(2);expect(places).toHaveLength(1);
+    expect(cities.every(city=>Object.hasOwn(city,'googleCityPlaceId')&&city.googleCityPlaceId===expected)).toBe(true);
+    expect(places[0].city.googleCityPlaceId).toBe(expected);
+  });
+  test('provider identifiers do not affect ranking, pagination, filters or mutate city/place data',async()=>{
+    const before=(await feed('india','cities')).results.map(city=>city.id);
+    await pool.query("UPDATE poi.cities SET provider='GOOGLE_PLACES',provider_id='ChIJ-'||id::text");
+    const snapshot=async()=>Promise.all(['poi.cities','poi.places','auth.users','users.connections','users.blocked_users'].map(async table=>(await pool.query(`SELECT * FROM ${table} ORDER BY 1`)).rows));
+    const saved=await snapshot(),seen=[];let cursor;
+    do{const page=await feed('india','cities',{limit:1,...(cursor?{cursor}:{})});seen.push(...page.results.map(city=>city.id));expect(page.results[0].googleCityPlaceId).toBe('ChIJ-'+page.results[0].id);cursor=page.pagination.nextCursor;}while(cursor);
+    expect(seen).toEqual(before);await feed('taj','places');expect(await snapshot()).toEqual(saved);
   });
   test('message access excludes outsiders, removed/banned members, blocked DMs and pending requests',async()=>{
     expect(new Set((await chat('meeting')).results.map(x=>x.conversationId))).toEqual(new Set([id(200),id(202),id(204),id(205)]));

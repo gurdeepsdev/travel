@@ -16,7 +16,7 @@ test('chat signs a relay payload with unchanged navigation IDs and no Firebase k
   process.env.CHAT_RELAY_URL='https://relay.example/send';process.env.CHAT_RELAY_SECRET='a'.repeat(64);
   await sendChatPush(row);expect(Auth).not.toHaveBeenCalled();expect(getAccessToken).not.toHaveBeenCalled();
   const [url,body,config]=post.mock.calls[0];expect(url).toBe(process.env.CHAT_RELAY_URL);
-  expect(JSON.parse(body)).toEqual({kind:'CHAT',token:row.token,conversationId:row.conversation_id,messageId:row.message_id,eventId:row.event_id,data:{deepLink:`https://artictern.com/chat/${row.conversation_id}`,navigationScreen:'CHAT',conversationId:row.conversation_id}});
+  expect(JSON.parse(body)).toEqual({kind:'CHAT',token:row.token,conversationId:row.conversation_id,messageId:row.message_id,eventId:row.event_id,data:{deepLink:`https://artictern.com/chat/${row.conversation_id}`,navigationScreen:'CHAT',conversationId:row.conversation_id},notification:{title:'New message',body:'Someone sent you a message.'}});
   expect(config.headers['X-Relay-Signature']).toBe(createHmac('sha256',process.env.CHAT_RELAY_SECRET).update(`${config.headers['X-Relay-Timestamp']}\nPOST\n/send\n${body}`).digest('hex'));
   expect(config).toMatchObject({timeout:15000,maxRedirects:0});
 });
@@ -32,11 +32,11 @@ test('missing relay secret fails closed before network or OAuth',async()=>{
   process.env.CHAT_RELAY_URL='https://relay.example/send';expect(chatPushConfiguration).toThrow();
   await expect(sendChatPush(row)).rejects.toMatchObject({code:'FCM_CONFIGURATION'});expect(post).not.toHaveBeenCalled();
 });
-test('direct chat FCM transport and payload remain unchanged when relay is absent',async()=>{
+test('direct chat FCM transport retains IDs and action-specific copy when relay is absent',async()=>{
   process.env.CHAT_FCM_PROJECT_ID='artictern-7a286';process.env.CHAT_FCM_CREDENTIALS_FILE='/private/chat.json';
   await sendChatPush(row);
   expect(Auth).toHaveBeenCalledWith({keyFile:'/private/chat.json',scopes:['https://www.googleapis.com/auth/firebase.messaging']});
-  expect(post).toHaveBeenCalledWith('https://fcm.googleapis.com/v1/projects/artictern-7a286/messages:send',{message:{token:row.token,notification:{title:'New message',body:'Open Artictern to view it.'},data:{conversationId:row.conversation_id,messageId:row.message_id,eventId:row.event_id,deepLink:`https://artictern.com/chat/${row.conversation_id}`,navigationScreen:'CHAT'}}},expect.objectContaining({timeout:5000,maxRedirects:0}));
+  expect(post).toHaveBeenCalledWith('https://fcm.googleapis.com/v1/projects/artictern-7a286/messages:send',{message:{token:row.token,notification:{title:'New message',body:'Someone sent you a message.'},data:{conversationId:row.conversation_id,messageId:row.message_id,eventId:row.event_id,deepLink:`https://artictern.com/chat/${row.conversation_id}`,navigationScreen:'CHAT'}}},expect.objectContaining({timeout:5000,maxRedirects:0}));
 });
 test('disabled push never starts a timer, queries or sends despite configured relay',async()=>{
   process.env.NOTIFICATION_RELAY_URL='https://relay.example/send';process.env.NOTIFICATION_RELAY_SECRET='a'.repeat(64);
@@ -44,4 +44,10 @@ test('disabled push never starts a timer, queries or sends despite configured re
 });
 test('enabled but unconfigured sender does not claim jobs or consume retries',async()=>{
   process.env.CHAT_PUSH_ENABLED='true';await processChatPush();expect(transaction).not.toHaveBeenCalled();expect(error).toHaveBeenCalledWith({code:'FCM_CONFIGURATION'},expect.any(String));
+});
+test('hydrated sender name and group navigation appear in chat relay copy without message text',async()=>{
+  process.env.CHAT_RELAY_URL='https://relay.example/send';process.env.CHAT_RELAY_SECRET='a'.repeat(64);
+  await sendChatPush({...row,actor:{displayName:'Sparsh'},message_content:'private body',navigation:{screen:'GROUP',deepLink:`https://artictern.com/group/${row.message_id}`,params:{conversationId:row.conversation_id,groupId:row.message_id}}});
+  const input=JSON.parse(post.mock.calls[0][1]);expect(input.notification).toEqual({title:'New message',body:'Sparsh sent a message in your group.'});
+  expect(input.data.groupId).toBe(row.message_id);expect(JSON.stringify(input)).not.toContain('private body');
 });

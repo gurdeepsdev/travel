@@ -1,0 +1,204 @@
+openapi: 3.0.3
+info:
+  title: Artictern App Support Tickets
+  version: 1.0.0
+  description: App-only authenticated support tickets. No dashboard, attachments, delivery providers or notifications are enabled.
+servers:
+  - url: https://apitest.artictern.com/api/v1
+tags:
+  - name: Support Tickets
+paths:
+  /support/tickets:
+    post:
+      tags: [Support Tickets]
+      operationId: createSupportTicket
+      summary: Create a support ticket for the authenticated user
+      description: 'Owner comes only from app Bearer authentication. A subject (1–150), message (1–4000) and UUID clientRequestId are required; text is trimmed and NUL is rejected. Optional category defaults to GENERAL. At most 5 new tickets per rolling hour per user. Repeating the same clientRequestId and normalized input returns the original ticket/message with created=false and HTTP 200, even at the rate limit; changed input returns 409. Ticket/message/audit commit atomically. No attachments, email, push, dashboard action or account/session mutation. Responses use Cache-Control private, no-store.'
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SupportTicketCreateInput'}
+      responses:
+        '201':
+          description: Ticket and initial message created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SupportTicketWriteResponse'}
+        '200':
+          description: Identical request already processed; created=false.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SupportTicketWriteResponse'}
+        '400': {description: Invalid/unknown fields or query parameters.}
+        '401': {description: Valid app login required.}
+        '403': {description: Account is inactive or restricted.}
+        '409': {description: SUPPORT.IDEMPOTENCY_CONFLICT — clientRequestId reused with different content.}
+        '429': {description: SUPPORT.RATE_LIMITED — 5 new tickets per rolling hour.}
+        '500': {description: Database or mandatory audit failure; no partial creation committed.}
+    get:
+      tags: [Support Tickets]
+      operationId: listSupportTickets
+      summary: List only the authenticated user's support tickets
+      description: 'Newest tickets first by createdAt/id with a microsecond-safe opaque cursor bound to user/status/limit. Optional status defaults to ALL. Counts and lastMessageAt include only public messages, never internal notes. No other-user search, owner override or request body. Every successful list is audited; audit failure returns no data. Cache-Control private, no-store.'
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [OPEN, IN_PROGRESS, WAITING_FOR_USER, RESOLVED, CLOSED, ALL], default: ALL}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+        - {name: cursor, in: query, description: URL-encode the returned cursor; retain user/status/limit., schema: {type: string, minLength: 1, maxLength: 1000}}
+      responses:
+        '200':
+          description: Own tickets, including an empty list.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SupportTicketListResponse'}
+        '400': {description: 'Invalid query, body or mismatched cursor.'}
+        '401': {description: Valid app login required.}
+        '403': {description: Account is inactive or restricted.}
+        '500': {description: Database/audit failure; no data returned.}
+  /support/tickets/{ticketId}:
+    get:
+      tags: [Support Tickets]
+      operationId: getSupportTicket
+      summary: Get an owned ticket and a page of its public conversation
+      description: 'Missing and other-user tickets return the same 404 and are audited identically. Messages are oldest-first by createdAt/id; paginate until hasMore=false. Includes the initial message and any public staff replies when available, never internal notes, staff identity, contact fields or idempotency/audit metadata. The cursor binds user/ticket/limit and cannot be used on the ticket list. Ticket and thread are read consistently under a ticket lock. No read/status/account/session changes; only access audit. Cache-Control private, no-store.'
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: ticketId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+        - {name: cursor, in: query, description: URL-encode returned cursor and retain ticket/user/limit., schema: {type: string, minLength: 1, maxLength: 1000}}
+      responses:
+        '200':
+          description: Owned ticket and public messages.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SupportTicketDetailResponse'}
+        '400': {description: 'Invalid identifier, query, body or cursor.'}
+        '401': {description: Valid app login required.}
+        '403': {description: Account is inactive or restricted.}
+        '404': {description: SUPPORT.NOT_FOUND — missing or inaccessible ticket.}
+        '500': {description: Database/audit failure; no data returned.}
+  /support/tickets/{ticketId}/replies:
+    post:
+      tags: [Support Tickets]
+      operationId: replyToSupportTicket
+      summary: Append a user reply to an owned support ticket
+      description: 'Requires message (trimmed 1–4000, no NUL) and UUID clientRequestId. Always writes a public USER message for the authenticated owner; sender/status/internal fields are forbidden. At most 30 new replies per rolling hour per user across all tickets; initial messages do not count. Same ticket/clientRequestId/content returns the previous message with created=false/HTTP200 without consuming quota or changing status; changed content or reuse of an initial-message request ID returns409. Missing/other-user ticket returns404. New replies to RESOLVED/CLOSED return409; no implicit reopen. Reply to WAITING_FOR_USER changes only that ticket to OPEN; OPEN/IN_PROGRESS remain unchanged. Message/ticket/audit commit atomically. Cache-Control private, no-store.'
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: ticketId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SupportTicketReplyInput'}
+      responses:
+        '201':
+          description: Public reply created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SupportTicketWriteResponse'}
+        '200':
+          description: Identical reply already processed; created=false.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SupportTicketWriteResponse'}
+        '400': {description: Invalid or unknown body/query fields.}
+        '401': {description: Valid app login required.}
+        '403': {description: Account is inactive or restricted.}
+        '404': {description: SUPPORT.NOT_FOUND — missing or inaccessible ticket.}
+        '409': {description: SUPPORT.TICKET_CLOSED or SUPPORT.IDEMPOTENCY_CONFLICT.}
+        '429': {description: SUPPORT.RATE_LIMITED — 30 new replies per rolling hour.}
+        '500': {description: Database/audit failure; no partial reply committed.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    SupportTicketCreateInput:
+      type: object
+      additionalProperties: false
+      required: [subject, message, clientRequestId]
+      properties:
+        subject: {type: string, minLength: 1, maxLength: 150, example: Unable to open my itinerary}
+        category: {type: string, enum: [GENERAL, ACCOUNT, TECHNICAL, FEEDBACK, OTHER], default: GENERAL}
+        message: {type: string, minLength: 1, maxLength: 4000, example: The itinerary screen closes when I open it.}
+        clientRequestId: {type: string, format: uuid, description: Generate once per creation; retain unchanged input/ID for retries.}
+    SupportTicketReplyInput:
+      type: object
+      additionalProperties: false
+      required: [message, clientRequestId]
+      properties:
+        message: {type: string, minLength: 1, maxLength: 4000}
+        clientRequestId: {type: string, format: uuid, description: Generate once per new reply; reuse for identical retries on the same ticket.}
+    SupportTicket:
+      type: object
+      required: [id, subject, category, status, messageCount, lastMessageAt, createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        subject: {type: string}
+        category: {type: string, enum: [GENERAL, ACCOUNT, TECHNICAL, FEEDBACK, OTHER]}
+        status: {type: string, enum: [OPEN, IN_PROGRESS, WAITING_FOR_USER, RESOLVED, CLOSED]}
+        messageCount: {type: integer, minimum: 0, description: Public messages only.}
+        lastMessageAt: {type: string, format: date-time, nullable: true, description: Latest public message timestamp only.}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    SupportTicketMessage:
+      type: object
+      required: [id, ticketId, senderType, message, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        ticketId: {type: string, format: uuid}
+        senderType: {type: string, enum: [USER, STAFF]}
+        message: {type: string}
+        createdAt: {type: string, format: date-time}
+    SupportTicketPagination:
+      type: object
+      required: [hasMore, nextCursor]
+      properties:
+        hasMore: {type: boolean}
+        nextCursor: {type: string, nullable: true}
+    SupportSuccessBase:
+      type: object
+      required: [success, message, data, requestId, timestamp]
+      properties:
+        success: {type: boolean, enum: [true]}
+        message: {type: string}
+        data: {type: object}
+        requestId: {type: string}
+        timestamp: {type: string, format: date-time}
+    SupportTicketWriteResponse:
+      allOf:
+        - {$ref: '#/components/schemas/SupportSuccessBase'}
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [ticket, message, created]
+              properties:
+                ticket: {$ref: '#/components/schemas/SupportTicket'}
+                message: {$ref: '#/components/schemas/SupportTicketMessage'}
+                created: {type: boolean}
+    SupportTicketListResponse:
+      allOf:
+        - {$ref: '#/components/schemas/SupportSuccessBase'}
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [tickets, pagination]
+              properties:
+                tickets: {type: array, items: {$ref: '#/components/schemas/SupportTicket'}}
+                pagination: {$ref: '#/components/schemas/SupportTicketPagination'}
+    SupportTicketDetailResponse:
+      allOf:
+        - {$ref: '#/components/schemas/SupportSuccessBase'}
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [ticket, messages, pagination]
+              properties:
+                ticket: {$ref: '#/components/schemas/SupportTicket'}
+                messages: {type: array, items: {$ref: '#/components/schemas/SupportTicketMessage'}}
+                pagination: {$ref: '#/components/schemas/SupportTicketPagination'}

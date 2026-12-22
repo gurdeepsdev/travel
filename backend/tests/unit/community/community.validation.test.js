@@ -1,4 +1,6 @@
 import * as V from '../../../src/modules/community/community.validation.js';
+import {readFileSync} from 'node:fs';
+import yaml from 'js-yaml';
 const id='11111111-1111-4111-8111-111111111111';
 const input=body=>({params:{},query:{},body});
 test('community creation supports both join modes and requires an image',()=>{
@@ -9,6 +11,17 @@ test('community creation supports both join modes and requires an image',()=>{
 test('partial update does not reset an existing join mode',()=>{
   expect(V.editing.parse({params:{communityId:id},query:{},body:{name:'Updated'}}).body).toEqual({name:'Updated'});
   expect(V.editing.safeParse({params:{communityId:id},query:{},body:{}}).success).toBe(false);
+});
+test('app Swagger keeps image required for both create flows and optional for metadata updates',()=>{
+  for(const file of ['today-apis.yaml','today-apis.bundle.yaml']){
+    const doc=yaml.load(readFileSync(new URL('../../../'+file,import.meta.url),'utf8'));
+    const create=doc.paths['/communities'].post;
+    expect(create.requestBody.content['multipart/form-data'].schema.required).toContain('image');
+    expect(create.requestBody.content['application/json'].schema.required).toContain('iconAssetId');
+    expect(create.description).toContain('Image is mandatory on creation');
+    const edit=doc.paths['/communities/{communityId}'].patch;
+    expect(edit.requestBody.content['multipart/form-data'].schema.required??[]).not.toContain('image');
+  }
 });
 test('role and join review accept only supported changes',()=>{
   for(const role of ['ADMIN','MEMBER']) expect(V.role.safeParse({params:{communityId:id,userId:id},query:{},body:{role}}).success).toBe(true);

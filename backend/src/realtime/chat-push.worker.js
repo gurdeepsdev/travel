@@ -5,6 +5,7 @@ import logger from "../core/logger/logger.js";
 import {relayConfiguration,sendRelayPayload} from '../modules/notifications/notification-fcm.service.js';
 import { hydrateNotifications } from '../modules/notifications/notification-presentation.js';
 import { notificationPushMetadata } from '../modules/notifications/notification-navigation.js';
+import {chatPushCopy} from '../modules/notifications/notification-copy.js';
 
 let timer,
   busy = false;
@@ -20,9 +21,10 @@ export function chatPushConfiguration() {
 export async function sendChatPush(row) {
   const configuration=chatPushConfiguration();
   const data=notificationPushMetadata({...row,target:{type:'CONVERSATION',id:row.conversation_id}});
+  const notification=chatPushCopy(row);
   if(configuration.relayUrl){
     await sendRelayPayload(configuration,{kind:'CHAT',token:row.token,conversationId:row.conversation_id,
-      messageId:row.message_id,eventId:String(row.event_id),data});
+      messageId:row.message_id,eventId:String(row.event_id),data,notification});
     return;
   }
   const project = process.env.CHAT_FCM_PROJECT_ID;
@@ -44,10 +46,7 @@ export async function sendChatPush(row) {
     {
       message: {
         token: row.token,
-        notification: {
-          title: "New message",
-          body: "Open Artictern to view it.",
-        },
+        notification,
         data: {
           conversationId: row.conversation_id,
           messageId: row.message_id,

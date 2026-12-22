@@ -1,5 +1,6 @@
 import { buildAssetUrl } from '../users/utils/asset-url.util.js';
 import { notificationNavigation } from './notification-navigation.js';
+import {socialNotificationCopy} from './notification-copy.js';
 
 // Batch hydration keeps notification pagination constant-query rather than querying per actor.
 export async function hydrateNotifications(client, rows) {
@@ -21,11 +22,13 @@ export async function hydrateNotifications(client, rows) {
   const conversationIds=rows.filter(row=>row.target.type==='CONVERSATION').map(row=>row.target.id);
   const conversations=conversationIds.length ? (await client.query('SELECT id,group_id,community_id FROM chat.conversations WHERE id=ANY($1::uuid[])',[conversationIds])).rows : [];
   const byConversation=new Map(conversations.map(c=>[c.id,c]));
+  const commentIds=rows.filter(row=>row.target.type==='COMMENT').map(row=>row.target.id);
+  const comments=commentIds.length?(await client.query(`SELECT c.id,c.post_id,c.parent_comment_id FROM explore.comments c
+    JOIN explore.posts p ON p.id=c.post_id AND p.deleted_at IS NULL WHERE c.id=ANY($1::uuid[])`,[commentIds])).rows:[];
+  const byComment=new Map(comments.map(c=>[c.id,c]));
   return rows.map(row=>{
     const actor=users.get(row.actor_id)??null;
-    const name=actor?.displayName?.trim()||actor?.username?.trim()||'Someone';
-    return {...row,actor,
-      body:row.type==='POST_REACTION_RECEIVED'?`${name} reacted to your post.`:row.body,
-      navigation:notificationNavigation(row,users.get(row.target.id),byConversation.get(row.target.id))};
+    return {...row,actor,...socialNotificationCopy({...row,actor}),
+      navigation:notificationNavigation(row,users.get(row.target.id),byConversation.get(row.target.id),byComment.get(row.target.id))};
   });
 }
