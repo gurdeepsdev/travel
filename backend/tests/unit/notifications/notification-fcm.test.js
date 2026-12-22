@@ -31,7 +31,7 @@ test('HTTP v1 uses the configured project, private credential file and safe navi
   const [url,payload,config]=http.post.mock.calls[0];
   expect(url).toBe('https://fcm.googleapis.com/v1/projects/artictern-7a286/messages:send');
   expect(payload.message.data).toEqual({notificationId:row.notification_id,type:row.type,targetType:'POST',targetId:row.target.id,deepLink:`https://artictern.com/post/${row.target.id}`,navigationScreen:'POST',postId:row.target.id});
-  expect(payload.message.notification).toEqual({title:'Artictern',body:'Open Artictern to view your update.'});
+  expect(payload.message.notification).toEqual({title:'New comment',body:'Someone commented on your post.'});
   expect(config).toMatchObject({timeout:5000,maxRedirects:0,headers:{Authorization:'Bearer private-oauth-token'}});
 });
 test('missing/invalid project and credentials fail closed',()=>{
@@ -58,4 +58,13 @@ test('only typed UNREGISTERED errors disable devices, not arbitrary 400 response
   expect(classifyPushFailure({response:{status:400}},1)).toMatchObject({unregistered:false,terminal:true});
   expect(classifyPushFailure(Error('private-token'),5)).toMatchObject({code:'FCM_SEND_FAILED',terminal:true});
   expect(classifyPushFailure(Error('private-token'),1)).toMatchObject({code:'FCM_SEND_FAILED',terminal:false});
+});
+test.each(['POST_REACTION_RECEIVED','POST_COMMENT_RECEIVED','COMMENT_REPLY_RECEIVED'])('%s uses identical typed visible copy in direct FCM and signed relay',async type=>{
+  const Auth=jest.fn(function(){this.getAccessToken=async()=>'oauth';}),http={post:jest.fn().mockResolvedValue({status:200})};
+  const value={...row,type,actor:{displayName:'Sparsh'},body:'PRIVATE COMMENT'};
+  await createFcmSender({Auth,http})(value);const direct=http.post.mock.calls[0][1].message;
+  process.env.NOTIFICATION_RELAY_URL='https://relay.example/send';process.env.NOTIFICATION_RELAY_SECRET='a'.repeat(64);
+  await createFcmSender({Auth,http})(value);const relayed=JSON.parse(http.post.mock.calls[1][1]);
+  expect(relayed.notification).toEqual(direct.notification);expect(relayed.notification.body).toContain('Sparsh');
+  expect(relayed.notification.body).not.toContain('PRIVATE COMMENT');expect(relayed.data.deepLink).toBe(direct.data.deepLink);
 });

@@ -14,6 +14,7 @@ const score = columns => `CASE WHEN ${columns.map(c=>`lower(${c})=$2`).join(' OR
 const photo = alias => `CASE WHEN ${alias}.id IS NULL THEN NULL ELSE jsonb_build_object('id',${alias}.id,
   'url','/api/v1/media/assets/'||${alias}.id||'/content','mimeType',${alias}.mime_type) END`;
 const profilePhotoJoin = `LEFT JOIN media.assets photo ON photo.id=p.profile_photo_asset_id AND photo.deleted_at IS NULL`;
+const googleCityPlaceId = `CASE WHEN city.provider='GOOGLE_PLACES' THEN NULLIF(btrim(city.provider_id),'') ELSE NULL END`;
 const candidates = {
   posts: `SELECT post.id,post.created_at,${score(['post.caption','p.username','p.display_name','place.name','city.name'])}
       + LEAST(999999,(ts_rank_cd(${vector('post.caption')},plainto_tsquery('simple',$2))*100000)::int) AS score
@@ -31,6 +32,7 @@ const candidates = {
     WHERE u.status='ACTIVE' AND ${block('u.id')} AND (${names(['p.username','p.display_name'])})`,
   cities: `SELECT city.id,city.created_at,${score(['city.name','city.official_name','country.name'])} AS score,
       jsonb_build_object('id',city.id,'name',city.name,'officialName',city.official_name,
+        'googleCityPlaceId',${googleCityPlaceId},
         'latitude',city.latitude,'longitude',city.longitude,
         'country',jsonb_build_object('id',country.id,'name',country.name,'code',country.code),'image',${photo('image')}) AS result
     FROM poi.cities city JOIN poi.countries country ON country.id=city.country_id AND country.is_active IS TRUE
@@ -38,7 +40,7 @@ const candidates = {
     WHERE city.is_active IS TRUE AND (${names(['city.name','city.official_name','country.name'])})`,
   places: `SELECT place.id,place.created_at,${score(['place.name','city.name'])} AS score,
       jsonb_build_object('id',place.id,'name',place.name,'latitude',place.latitude,'longitude',place.longitude,
-        'city',jsonb_build_object('id',city.id,'name',city.name),
+        'city',jsonb_build_object('id',city.id,'name',city.name,'googleCityPlaceId',${googleCityPlaceId}),
         'country',jsonb_build_object('id',country.id,'name',country.name,'code',country.code),'image',${photo('image')}) AS result
     FROM poi.places place JOIN poi.cities city ON city.id=place.city_id AND city.is_active IS TRUE
     JOIN poi.countries country ON country.id=place.country_id AND country.is_active IS TRUE

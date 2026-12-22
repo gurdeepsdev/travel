@@ -24,11 +24,21 @@ test('missing or privacy-filtered actor does not leak stored names',async()=>{
   expect(result.body).toBe('Someone reacted to your post.');
   expect(result.actor).toBeNull();
 });
-test('batch lookup is preserved and other notification bodies stay unchanged',async()=>{
+test('batch lookup distinguishes comment from reaction and preserves unrelated notification copy',async()=>{
   const client={query:jest.fn().mockResolvedValue({rows:[{user_id:'actor',display_name:'Sparsh'}]})};
-  const results=await hydrateNotifications(client,[row,{...row,type:'POST_COMMENT_RECEIVED',body:'Existing comment text'}]);
+  const results=await hydrateNotifications(client,[row,{...row,type:'POST_COMMENT_RECEIVED',body:'Incorrect reacted text'},{...row,type:'TRIP_COMPLETED',body:'Existing trip text'}]);
   expect(client.query).toHaveBeenCalledTimes(1);
   expect(results[0].body).toBe('Sparsh reacted to your post.');
-  expect(results[1].body).toBe('Existing comment text');
+  expect(results[1].body).toBe('Sparsh commented on your post.');
+  expect(results[2].body).toBe('Existing trip text');
   expect(row.body).toBe('Someone reacted to your post.');
+});
+test('comment and reply hydration batches target lookup and does not expose comment excerpts',async()=>{
+  const client={query:jest.fn().mockResolvedValueOnce({rows:[{user_id:'actor',display_name:'Sparsh'}]})
+    .mockResolvedValueOnce({rows:[{id:'comment',post_id:'post',parent_comment_id:'parent'}]})};
+  const [comment,reply]=await hydrateNotifications(client,[{...row,type:'POST_COMMENT_RECEIVED',target:{type:'COMMENT',id:'comment'},body:'PRIVATE TEXT'},
+    {...row,type:'COMMENT_REPLY_RECEIVED',target:{type:'COMMENT',id:'comment'},body:'Someone reacted'}]);
+  expect(client.query).toHaveBeenCalledTimes(2);expect(comment.body).toBe('Sparsh commented on your post.');expect(reply.body).toBe('Sparsh replied to your comment.');
+  expect(reply.navigation).toEqual({deepLink:'https://artictern.com/post/post',screen:'POST',params:{postId:'post',commentId:'comment',parentCommentId:'parent'}});
+  expect(JSON.stringify([comment,reply])).not.toContain('PRIVATE TEXT');
 });

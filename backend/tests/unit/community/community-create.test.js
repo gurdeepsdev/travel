@@ -55,6 +55,14 @@ test('JSON still requires iconAssetId', async () => {
   expect(create).not.toHaveBeenCalled();
 });
 test.each([
+  {name:'Delhi',iconAssetId:null}, {name:'Delhi',iconAssetId:''},
+  {name:'Delhi',iconAssetId:'not-an-asset-id'}, {name:'Delhi',image:'https://example.com/image.png'},
+])('JSON cannot bypass required uploaded image %#',async body=>{
+  const response=await post().send(body);expect(response.status).toBe(400);
+  expect(create).not.toHaveBeenCalled();expect(createInTransaction).not.toHaveBeenCalled();
+  expect(store).not.toHaveBeenCalled();expect(transaction).not.toHaveBeenCalled();
+});
+test.each([
   ['missing name', {}], ['blank name', { name: ' ' }],
   ['long name', { name: 'a'.repeat(101) }], ['long description', { name: 'Delhi', description: 'a'.repeat(251) }],
   ['unsupported joinType', { name: 'Delhi', joinType: 'PUBLIC' }],
@@ -67,6 +75,15 @@ test.each([
 test('image is required for multipart', async () => {
   const response = await post().field('name', 'Delhi');
   expect(response.status).toBe(400); expect(response.body.code).toBe('COMMUNITY.IMAGE_REQUIRED');
+  expect(store).not.toHaveBeenCalled();expect(transaction).not.toHaveBeenCalled();expect(createInTransaction).not.toHaveBeenCalled();
+});
+test('text-only multipart image field cannot substitute for a real file',async()=>{
+  const response=await post().field('name','Delhi').field('image','https://example.com/image.png');
+  expect(response.status).toBe(400);expect(store).not.toHaveBeenCalled();expect(createInTransaction).not.toHaveBeenCalled();
+});
+test('zero-byte image cannot create a community or store media',async()=>{
+  const response=await post().field('name','Delhi').attach('image',Buffer.alloc(0),{filename:'empty.png',contentType:'image/png'});
+  expect([400,415]).toContain(response.status);expect(store).not.toHaveBeenCalled();expect(createInTransaction).not.toHaveBeenCalled();
 });
 test('signature validation rejects disguised files', async () => {
   expect((await post().field('name', 'Delhi').attach('image', Buffer.from('invalid'), { filename: 'fake.png', contentType: 'image/png' })).status).toBe(415);

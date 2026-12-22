@@ -10,6 +10,8 @@ servers:
   - url: http://localhost:3001/api/v1
     description: Local development
 tags:
+  - name: Local Lingo Score Sharing
+  - name: Support Tickets
   - name: Visit Review Administration
   - name: LinguaTrail
   - name: Post Engagement
@@ -32,6 +34,346 @@ tags:
   - name: Itinerary Groups
   - name: Visited City Itineraries
 paths:
+  /lingua/attempts/{attemptId}/share:
+    post:
+      tags:
+        - Local Lingo Score Sharing
+      operationId: createLinguaScoreShare
+      summary: Create or reuse a public score link and PNG card for an owned completed attempt
+      description: App Bearer authentication required. Calling this endpoint explicitly publishes score counts/percentage plus language/lesson title to anyone with the unguessable link. No name, username, user/attempt IDs, answers, progress, itinerary, contact or session data is published. Score is derived only from the completed attempt using existing percentage rounding, never from client input. Empty/omitted body only. A live share is reused without extending expiry (HTTP200 created=false); new, expired or revoked share gets a fresh random token and 30-day expiry (HTTP201). Up to 20 new links/hour/user; reuse does not count. Publication/reuse and metadata-only audit are atomic. No attempt completion/scoring changes or chat messages are produced. Use share.text in existing POST /chat/conversations/{conversationId}/messages with a new clientMessageId for direct/group/community chats; existing authorization/block/membership rules apply. Download cardUrl as PNG for WhatsApp/Instagram native sharing; backend does not post externally or verify delivery. LINGUA_SCORE_SHARE_ORIGIN overrides UAT origin; Host headers are not trusted. Cache-Control private, no-store.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Existing live link reused without extending expiry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinguaScoreShareResponse'
+        '201':
+          description: New share link and score snapshot created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinguaScoreShareResponse'
+        '400':
+          description: Invalid identifier or nonempty/unknown body/query.
+        '401':
+          description: Valid app login required.
+        '403':
+          description: Account inactive or restricted.
+        '404':
+          description: LINGUA_SHARE.NOT_FOUND — missing or non-owned attempt.
+        '422':
+          description: LINGUA_SHARE.ATTEMPT_INCOMPLETE — finish the quiz through its existing endpoint first.
+        '429':
+          description: LINGUA_SHARE.RATE_LIMITED — 20 new links/hour/user.
+        '500':
+          description: Database/audit failure; no partial publication committed.
+        '503':
+          description: Invalid public-origin configuration.
+    delete:
+      tags:
+        - Local Lingo Score Sharing
+      operationId: revokeLinguaScoreShare
+      summary: Revoke an owned attempt's current score link and card
+      description: App Bearer owner only. Empty/omitted body. Idempotent; data.revoked=false when no active unrevoked row exists. Revoke/audit commit together; audit failure rolls back. Old URLs return404 on subsequent origin requests; copies/downloaded images/third-party preview caches and previously sent chat text cannot be erased by this endpoint. Creating a new share rotates the token and never revives old URLs. Does not delete attempts/answers, remove chat messages or change scores.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Share revoked or already absent/revoked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinguaScoreShareRevokeResponse'
+        '400':
+          description: Invalid identifier/body/query.
+        '401':
+          description: Valid app login required.
+        '403':
+          description: Account inactive or restricted.
+        '404':
+          description: Missing or non-owned attempt.
+        '500':
+          description: Database/audit failure; revocation not committed.
+  /lingua/score-shares/{token}:
+    get:
+      tags:
+        - Local Lingo Score Sharing
+      operationId: viewLinguaScoreShare
+      summary: Public browser/social-preview page for a valid shared score
+      description: No login or cookies required. Only sanitized score/language/lesson data, with escaped Open Graph image/title metadata; no answer/review APIs are exposed. Missing, expired, revoked, removed-attempt and inactive/restricted-owner links all return404. Unknown query/body fields are rejected. HTML includes noindex/nofollow/noarchive, no-referrer and a restrictive CSP. No third-party scripts, image fetches or public view audit writes. Page/card share a 120 requests/minute/IP process-local rate limit; correct per-client IP depends on trusted proxy configuration. Revocation is checked on every origin request; no-store does not erase external caches.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{43}$
+      responses:
+        '200':
+          description: Public HTML score preview with Open Graph PNG metadata.
+          content:
+            text/html:
+              schema:
+                type: string
+        '400':
+          description: Malformed token or unsupported query/body.
+        '404':
+          description: Score share unavailable.
+        '429':
+          description: Public preview/card rate limit exceeded.
+        '500':
+          description: Database/HTML rendering failure.
+        '503':
+          description: Invalid public-origin configuration.
+  /lingua/score-shares/{token}/card.png:
+    get:
+      tags:
+        - Local Lingo Score Sharing
+      operationId: getLinguaScoreShareCard
+      summary: Download a public Local Lingo PNG score card for native sharing
+      description: Public 1200x630 image/png with a fixed safe filename. Same live-link/owner checks and shared process-local IP rate limit as the HTML preview. Controlled SVG-to-PNG rendering with escaped/truncated labels, no remote assets or user photos. All requests check revocation before rendering; Cache-Control private, no-store. Font is installed in backend Docker image. The app downloads this file and invokes platform sharing; Instagram image/file sharing requires frontend native integration, not just sharing a URL.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{43}$
+      responses:
+        '200':
+          description: Actual PNG image for download/native share sheet.
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Malformed token or unsupported query/body.
+        '404':
+          description: Score share unavailable.
+        '429':
+          description: Public preview/card rate limit exceeded.
+        '500':
+          description: Database/image rendering failure.
+  /support/tickets:
+    post:
+      tags:
+        - Support Tickets
+      operationId: createSupportTicket
+      summary: Create a support ticket for the authenticated user
+      description: Owner comes only from app Bearer authentication. A subject (1–150), message (1–4000) and UUID clientRequestId are required; text is trimmed and NUL is rejected. Optional category defaults to GENERAL. At most 5 new tickets per rolling hour per user. Repeating the same clientRequestId and normalized input returns the original ticket/message with created=false and HTTP 200, even at the rate limit; changed input returns 409. Ticket/message/audit commit atomically. No attachments, email, push, dashboard action or account/session mutation. Responses use Cache-Control private, no-store.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupportTicketCreateInput'
+      responses:
+        '200':
+          description: Identical request already processed; created=false.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportTicketWriteResponse'
+        '201':
+          description: Ticket and initial message created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportTicketWriteResponse'
+        '400':
+          description: Invalid/unknown fields or query parameters.
+        '401':
+          description: Valid app login required.
+        '403':
+          description: Account is inactive or restricted.
+        '409':
+          description: SUPPORT.IDEMPOTENCY_CONFLICT — clientRequestId reused with different content.
+        '429':
+          description: SUPPORT.RATE_LIMITED — 5 new tickets per rolling hour.
+        '500':
+          description: Database or mandatory audit failure; no partial creation committed.
+    get:
+      tags:
+        - Support Tickets
+      operationId: listSupportTickets
+      summary: List only the authenticated user's support tickets
+      description: Newest tickets first by createdAt/id with a microsecond-safe opaque cursor bound to user/status/limit. Optional status defaults to ALL. Counts and lastMessageAt include only public messages, never internal notes. No other-user search, owner override or request body. Every successful list is audited; audit failure returns no data. Cache-Control private, no-store.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum:
+              - OPEN
+              - IN_PROGRESS
+              - WAITING_FOR_USER
+              - RESOLVED
+              - CLOSED
+              - ALL
+            default: ALL
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: cursor
+          in: query
+          description: URL-encode the returned cursor; retain user/status/limit.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1000
+      responses:
+        '200':
+          description: Own tickets, including an empty list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportTicketListResponse'
+        '400':
+          description: Invalid query, body or mismatched cursor.
+        '401':
+          description: Valid app login required.
+        '403':
+          description: Account is inactive or restricted.
+        '500':
+          description: Database/audit failure; no data returned.
+  /support/tickets/{ticketId}:
+    get:
+      tags:
+        - Support Tickets
+      operationId: getSupportTicket
+      summary: Get an owned ticket and a page of its public conversation
+      description: Missing and other-user tickets return the same 404 and are audited identically. Messages are oldest-first by createdAt/id; paginate until hasMore=false. Includes the initial message and any public staff replies when available, never internal notes, staff identity, contact fields or idempotency/audit metadata. The cursor binds user/ticket/limit and cannot be used on the ticket list. Ticket and thread are read consistently under a ticket lock. No read/status/account/session changes; only access audit. Cache-Control private, no-store.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: ticketId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: cursor
+          in: query
+          description: URL-encode returned cursor and retain ticket/user/limit.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1000
+      responses:
+        '200':
+          description: Owned ticket and public messages.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportTicketDetailResponse'
+        '400':
+          description: Invalid identifier, query, body or cursor.
+        '401':
+          description: Valid app login required.
+        '403':
+          description: Account is inactive or restricted.
+        '404':
+          description: SUPPORT.NOT_FOUND — missing or inaccessible ticket.
+        '500':
+          description: Database/audit failure; no data returned.
+  /support/tickets/{ticketId}/replies:
+    post:
+      tags:
+        - Support Tickets
+      operationId: replyToSupportTicket
+      summary: Append a user reply to an owned support ticket
+      description: Requires message (trimmed 1–4000, no NUL) and UUID clientRequestId. Always writes a public USER message for the authenticated owner; sender/status/internal fields are forbidden. At most 30 new replies per rolling hour per user across all tickets; initial messages do not count. Same ticket/clientRequestId/content returns the previous message with created=false/HTTP200 without consuming quota or changing status; changed content or reuse of an initial-message request ID returns409. Missing/other-user ticket returns404. New replies to RESOLVED/CLOSED return409; no implicit reopen. Reply to WAITING_FOR_USER changes only that ticket to OPEN; OPEN/IN_PROGRESS remain unchanged. Message/ticket/audit commit atomically. Cache-Control private, no-store.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: ticketId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupportTicketReplyInput'
+      responses:
+        '200':
+          description: Identical reply already processed; created=false.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportTicketWriteResponse'
+        '201':
+          description: Public reply created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportTicketWriteResponse'
+        '400':
+          description: Invalid or unknown body/query fields.
+        '401':
+          description: Valid app login required.
+        '403':
+          description: Account is inactive or restricted.
+        '404':
+          description: SUPPORT.NOT_FOUND — missing or inaccessible ticket.
+        '409':
+          description: SUPPORT.TICKET_CLOSED or SUPPORT.IDEMPOTENCY_CONFLICT.
+        '429':
+          description: SUPPORT.RATE_LIMITED — 30 new replies per rolling hour.
+        '500':
+          description: Database/audit failure; no partial reply committed.
   '/groups/{groupId}/reports':
     post:
       tags: [Reports]
@@ -1439,7 +1781,7 @@ paths:
       tags: [Communities]
       summary: Create a community and its chat
       operationId: createCommunity
-      description: Returns data.community including shareUrl (PUBLIC_WEB_URL/community/{communityId}, default https://artictern.com/community/{communityId}). Sharing does not bypass authentication, bans or joining rules. Frontend/web must handle the share URL.
+      description: 'Image is mandatory on creation. Multipart requires an actual nonempty image file up to 10 MiB; image URLs/text do not substitute for an upload. JSON requires a pre-uploaded iconAssetId belonging to this user, public, READY, non-deleted and image-typed. Missing image input returns 400 before community/member/chat writes; unavailable assets return 422. Both creation flows remain supported. Returns data.community including shareUrl (PUBLIC_WEB_URL/community/{communityId}, default https://artictern.com/community/{communityId}). Sharing does not bypass authentication, bans or joining rules. Frontend/web must handle the share URL. Metadata-only updates remain image-optional.'
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -8018,6 +8360,331 @@ components:
             requestId: 1e573acd-0633-4c84-b478-634055f390bb
             timestamp: 2026-08-17T05:33:44.704Z
   schemas:
+    LinguaScoreShare:
+      type: object
+      required:
+        - url
+        - cardUrl
+        - text
+        - languageName
+        - lessonTitle
+        - score
+        - expiresAt
+        - card
+      properties:
+        url:
+          type: string
+          format: uri
+        cardUrl:
+          type: string
+          format: uri
+        text:
+          type: string
+          description: Ready-to-share plain text including the link; send through existing chat TEXT endpoint.
+        languageName:
+          type: string
+        lessonTitle:
+          type: string
+        score:
+          type: object
+          required:
+            - correctCount
+            - questionCount
+            - percentage
+          properties:
+            correctCount:
+              type: integer
+              minimum: 0
+            questionCount:
+              type: integer
+              minimum: 1
+            percentage:
+              type: number
+              minimum: 0
+              maximum: 100
+        expiresAt:
+          type: string
+          format: date-time
+        card:
+          type: object
+          required:
+            - mimeType
+            - fileName
+            - width
+            - height
+          properties:
+            mimeType:
+              type: string
+              enum:
+                - image/png
+            fileName:
+              type: string
+              enum:
+                - artictern-local-lingo-score.png
+            width:
+              type: integer
+              enum:
+                - 1200
+            height:
+              type: integer
+              enum:
+                - 630
+    LinguaScoreShareSuccess:
+      type: object
+      required:
+        - success
+        - message
+        - data
+        - requestId
+        - timestamp
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+        message:
+          type: string
+        data:
+          type: object
+        requestId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+    LinguaScoreShareResponse:
+      allOf:
+        - $ref: '#/components/schemas/LinguaScoreShareSuccess'
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - share
+                - created
+              properties:
+                share:
+                  $ref: '#/components/schemas/LinguaScoreShare'
+                created:
+                  type: boolean
+    LinguaScoreShareRevokeResponse:
+      allOf:
+        - $ref: '#/components/schemas/LinguaScoreShareSuccess'
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - revoked
+              properties:
+                revoked:
+                  type: boolean
+    SupportTicketCreateInput:
+      type: object
+      additionalProperties: false
+      required:
+        - subject
+        - message
+        - clientRequestId
+      properties:
+        subject:
+          type: string
+          minLength: 1
+          maxLength: 150
+          example: Unable to open my itinerary
+        category:
+          type: string
+          enum:
+            - GENERAL
+            - ACCOUNT
+            - TECHNICAL
+            - FEEDBACK
+            - OTHER
+          default: GENERAL
+        message:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          example: The itinerary screen closes when I open it.
+        clientRequestId:
+          type: string
+          format: uuid
+          description: Generate once per creation; retain unchanged input/ID for retries.
+    SupportTicketReplyInput:
+      type: object
+      additionalProperties: false
+      required:
+        - message
+        - clientRequestId
+      properties:
+        message:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        clientRequestId:
+          type: string
+          format: uuid
+          description: Generate once per new reply; reuse for identical retries on the same ticket.
+    SupportTicket:
+      type: object
+      required:
+        - id
+        - subject
+        - category
+        - status
+        - messageCount
+        - lastMessageAt
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        subject:
+          type: string
+        category:
+          type: string
+          enum:
+            - GENERAL
+            - ACCOUNT
+            - TECHNICAL
+            - FEEDBACK
+            - OTHER
+        status:
+          type: string
+          enum:
+            - OPEN
+            - IN_PROGRESS
+            - WAITING_FOR_USER
+            - RESOLVED
+            - CLOSED
+        messageCount:
+          type: integer
+          minimum: 0
+          description: Public messages only.
+        lastMessageAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Latest public message timestamp only.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    SupportTicketMessage:
+      type: object
+      required:
+        - id
+        - ticketId
+        - senderType
+        - message
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        ticketId:
+          type: string
+          format: uuid
+        senderType:
+          type: string
+          enum:
+            - USER
+            - STAFF
+        message:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    SupportTicketPagination:
+      type: object
+      required:
+        - hasMore
+        - nextCursor
+      properties:
+        hasMore:
+          type: boolean
+        nextCursor:
+          type: string
+          nullable: true
+    SupportSuccessBase:
+      type: object
+      required:
+        - success
+        - message
+        - data
+        - requestId
+        - timestamp
+      properties:
+        success:
+          type: boolean
+          enum:
+            - true
+        message:
+          type: string
+        data:
+          type: object
+        requestId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+    SupportTicketWriteResponse:
+      allOf:
+        - $ref: '#/components/schemas/SupportSuccessBase'
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - ticket
+                - message
+                - created
+              properties:
+                ticket:
+                  $ref: '#/components/schemas/SupportTicket'
+                message:
+                  $ref: '#/components/schemas/SupportTicketMessage'
+                created:
+                  type: boolean
+    SupportTicketListResponse:
+      allOf:
+        - $ref: '#/components/schemas/SupportSuccessBase'
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - tickets
+                - pagination
+              properties:
+                tickets:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/SupportTicket'
+                pagination:
+                  $ref: '#/components/schemas/SupportTicketPagination'
+    SupportTicketDetailResponse:
+      allOf:
+        - $ref: '#/components/schemas/SupportSuccessBase'
+        - type: object
+          properties:
+            data:
+              type: object
+              required:
+                - ticket
+                - messages
+                - pagination
+              properties:
+                ticket:
+                  $ref: '#/components/schemas/SupportTicket'
+                messages:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/SupportTicketMessage'
+                pagination:
+                  $ref: '#/components/schemas/SupportTicketPagination'
     AccountDeletionRequest:
       type: object
       required: [id, userId, reasonCode, message, status, accountDeleted, review, createdAt, updatedAt]
@@ -8106,11 +8773,12 @@ components:
         code: {type: string}
     SearchCity:
       type: object
-      required: [id, name, officialName, latitude, longitude, country, image]
+      required: [id, name, officialName, googleCityPlaceId, latitude, longitude, country, image]
       properties:
         id: {type: string, format: uuid}
         name: {type: string}
         officialName: {type: string, nullable: true}
+        googleCityPlaceId: {type: string, nullable: true, description: 'Stored provider_id for GOOGLE_PLACES cities, matching the existing city API. Null for missing/blank IDs or other providers; id remains the internal UUID.'}
         latitude: {type: number, nullable: true}
         longitude: {type: number, nullable: true}
         country: {$ref: '#/components/schemas/SearchCountry'}
@@ -8125,9 +8793,11 @@ components:
         longitude: {type: number, nullable: true}
         city:
           type: object
+          required: [id, name, googleCityPlaceId]
           properties:
             id: {type: string, format: uuid}
             name: {type: string}
+            googleCityPlaceId: {type: string, nullable: true, description: 'Google Place ID of this attraction actual parent city for the itinerary flow, not the attraction ID. Null when the city has no stored Google identifier.'}
         country: {$ref: '#/components/schemas/SearchCountry'}
         image: {$ref: '#/components/schemas/SearchImage'}
     FeedSearchData:
@@ -8335,9 +9005,9 @@ components:
             params:
               type: object
               additionalProperties: { type: string }
-              description: Stable resource identifiers; group invitations include groupId and invitationId. Check current invitation state before actions. NOTIFICATIONS is the safe fallback.
+              description: Stable resource identifiers; invitations include groupId/communityId and invitationId. Comments open their post using postId/commentId and optional parentCommentId. Recheck access/state before actions. NOTIFICATIONS is the safe fallback.
         title: { type: string, maxLength: 120 }
-        body: { type: string, maxLength: 500 }
+        body: { type: string, maxLength: 500, description: 'Typed actor/action copy: reacted, commented or replied as appropriate. Name falls back to username then Someone; no raw comment/chat excerpts in pushes.' }
         target:
           type: object
           required: [type, id]

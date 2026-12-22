@@ -1,5 +1,11 @@
 # Keyless notification relay
 
+## Named display-copy update
+
+Both generic and CHAT signed requests accept optional `notification:{title,body}` from the trusted backend: nonblank title1–80/body1–240, no unknown fields or control/bidi characters. Omitted display copy retains the legacy fixed text. Backend templates include only actor name/action, never raw comment/chat excerpts. Navigation additionally allows parentCommentId; comment pushes use the canonical post link plus postId/commentId/parentCommentId. Existing authentication, body size, ADC, IDs, retries and error sanitization are unchanged. Deploy this revision before the matching backend when authorized. No deployment or flag enablement performed.
+
+The optional display-copy behavior supersedes older fixed-text-only statements below; no topic, arbitrary destination/project, external image or unauthenticated notification forwarding is added.
+
 Navigation metadata is optional and backward-compatible: both CHAT and generic payloads may include `data` with `deepLink`, `navigationScreen`, actor ID/username/display name and typed resource IDs. Values must be strings, each at most 512 characters, total JSON at most 2000 bytes. Only known keys and `https://artictern.com/{u,post,itinerary,community,group,chat}/<id>` URLs without credentials, queries or fragments are forwarded. Routing metadata cannot override the existing notification/message/event IDs; display text stays unchanged. Deploy this relay revision before the matching backend when release is authorized. No deployment is performed by these tests.
 
 Status: local chat/general sender integration tested; this revision is not deployed. The earlier general-only relay was deployed separately and its HMAC checks verified. These files and tests do not change Cloud Run or VPS configuration.

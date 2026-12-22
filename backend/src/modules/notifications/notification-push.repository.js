@@ -30,6 +30,9 @@ export async function eligibleNotificationPush(client,row) {
     WHERE q.id=$1 AND q.lease_token=$2 AND q.completed_at IS NULL AND q.lease_until>clock_timestamp()
     AND q.expires_at>clock_timestamp() AND n.push AND n.category<>'CHAT' AND n.read_at IS NULL
     AND COALESCE(pref.push,true)
+    AND (n.type NOT IN ('POST_COMMENT_RECEIVED','COMMENT_REPLY_RECEIVED') OR n.target->>'type'<>'COMMENT'
+      OR EXISTS(SELECT 1 FROM explore.comments c JOIN explore.posts p ON p.id=c.post_id AND p.deleted_at IS NULL
+        WHERE c.id=(n.target->>'id')::uuid))
     AND NOT EXISTS(SELECT 1 FROM users.blocked_users b WHERE
       (b.user_id=n.user_id AND b.blocked_user_id=n.actor_id) OR (b.user_id=n.actor_id AND b.blocked_user_id=n.user_id))`,[row.id,row.lease_token]);
   return (await hydrateNotifications(client,rows))[0];

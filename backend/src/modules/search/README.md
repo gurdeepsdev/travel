@@ -26,10 +26,10 @@ there is no `all` aggregate or independent sublist pagination.
   appear as identity-only results; no private posts/bio/contact details are returned.
   Inactive/deleted users and either-direction blocks are excluded.
 - Cities match name, official name and country name. Return `id`, `name`,
-  `officialName`, nullable coordinates, `country: {id,name,code}` and nullable
+  `officialName`, nullable `googleCityPlaceId`, nullable coordinates, `country: {id,name,code}` and nullable
   `image: {id,url,mimeType}`. Only active cities/countries are eligible.
 - Places match name or city name. Return `id`, `name`, nullable coordinates,
-  `city: {id,name}`, `country: {id,name,code}` and nullable image. Closed places and
+  `city: {id,name,googleCityPlaceId}`, `country: {id,name,code}` and nullable image. Closed places and
   inactive cities/countries are excluded. Images use existing public local asset
   links; no image-catalog crawling or image-backed-only filter is introduced.
 
@@ -38,10 +38,22 @@ Example data:
 {
   "q": "agra", "type": "cities",
   "results": [{"id":"<cityId>","name":"Agra","officialName":null,
-    "latitude":27.17,"longitude":78.0,
+    "latitude":27.17,"longitude":78.0,"googleCityPlaceId":"<Google city Place ID>",
     "country":{"id":"<countryId>","name":"India","code":"IN"},"image":null}],
   "pagination": {"hasMore":false,"nextCursor":null}
 }
+```
+
+### Itinerary city identifier
+
+For `type=cities`, use `results[i].googleCityPlaceId` to supply the city Google Place ID to the existing itinerary flow. For `type=places`, use `results[i].city.googleCityPlaceId` from that place's actual parent city; the attraction's `id` and nested `city.id` remain internal UUIDs. This field name matches the existing explore city API's `googleCityPlaceId`.
+
+Only `poi.cities.provider='GOOGLE_PLACES'` qualifies; the value comes from its trimmed provider_id. Missing/blank/non-Google identifiers are explicitly null. No UUID substitution, matching by city name, external Google lookup, data backfill or itinerary payload/validation change occurs. If null, the app must not pass the internal UUID as a Google Place ID. This additive projection does not change images, coordinates, search predicates/ranking, cursor binding, result order, pagination or privacy rules. No migration or deployment required by the code change.
+
+Place result example:
+
+```json
+{"id":"<internal place UUID>","name":"Red Fort","city":{"id":"<internal city UUID>","name":"Delhi","googleCityPlaceId":"<Google city Place ID>"}}
 ```
 
 ## Chat

@@ -1,4 +1,5 @@
 import Database from "../../../database/database-manager.js";
+import {notifyPostComment} from './post-comment-notifications.js';
 
 class PostCommentsRepository {
   /**
@@ -86,14 +87,18 @@ class PostCommentsRepository {
         AND profile_photo.deleted_at IS NULL
     `;
 
-    const { rows } = await Database.query(sql, [
+    return Database.transaction(async client=>{
+    const { rows } = await client.query(sql, [
       postId,
       userId,
       comment,
       parentCommentId,
     ]);
 
-    return rows[0] ?? null;
+    const created=rows[0]??null;
+    if(created)await notifyPostComment(client,created);
+    return created;
+    });
   }
 
 

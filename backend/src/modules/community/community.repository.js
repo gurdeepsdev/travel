@@ -252,6 +252,7 @@ class CommunityRepository {
     return this.get(userId, id);
   }
   async createInTransaction(userId, input, client) {
+      if (!input.iconAssetId) fail('IMAGE_REQUIRED', 'A community image is required.', 400);
       await icon(client, input.iconAssetId, userId);
       const row = await one(client, `INSERT INTO community.communities(owner_id,name,description,icon_asset_id,join_type,member_count)
         VALUES($1,$2,$3,$4,$5,1) RETURNING id`, [userId, input.name, input.description ?? null, input.iconAssetId, input.joinType]);

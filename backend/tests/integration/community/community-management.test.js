@@ -67,6 +67,20 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     iconId=(await pool.query("INSERT INTO media.assets(uploaded_by,is_public,processing_status,mime_type) VALUES($1,true,'READY','image/png') RETURNING id",[owner])).rows[0].id;
   });
   afterEach(()=>{delete process.env.NOTIFICATION_PUSH_ENABLED;failNotifications=false;});
+  test.each([undefined,null,''])('community creation rejects missing image at repository boundary %# without side effects',async iconAssetId=>{
+    await expect(communities.create(owner,{name:'No image',iconAssetId,joinType:'OPEN'})).rejects.toMatchObject({code:'COMMUNITY.IMAGE_REQUIRED',statusCode:400});
+    for(const table of ['community.communities','community.community_members','chat.conversations','chat.chat_messages','chat.event_outbox'])
+      expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(0);
+  });
+  test.each([
+    ['foreign',"uploaded_by=$2"],['private','is_public=false'],['pending',"processing_status='PENDING'"],
+    ['deleted','deleted_at=now()'],['non-image',"mime_type='application/pdf'"],
+  ])('community creation rejects %s image without creating membership/chat',async(_label,mutation)=>{
+    await pool.query(`UPDATE media.assets SET ${mutation} WHERE id=$1`,mutation.includes('$2')?[iconId,other]:[iconId]);
+    await expect(communities.create(owner,{name:'Invalid image',iconAssetId:iconId,joinType:'OPEN'})).rejects.toMatchObject({code:'COMMUNITY.IMAGE_NOT_ALLOWED',statusCode:422});
+    for(const table of ['community.communities','community.community_members','chat.conversations','chat.chat_messages'])
+      expect((await pool.query(`SELECT * FROM ${table}`)).rows).toHaveLength(0);
+  });
   const connect = async (first, second, time = '2026-12-08 10:00:00.123456') => {
     const [low,high]=[first,second].sort();
     return (await pool.query('INSERT INTO users.connections(user_low_id,user_high_id,connected_at) VALUES($1,$2,$3) RETURNING id',[low,high,time])).rows[0].id;

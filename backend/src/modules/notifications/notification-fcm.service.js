@@ -2,6 +2,7 @@ import { GoogleAuth } from 'google-auth-library';
 import axios from 'axios';
 import { createHmac } from 'node:crypto';
 import { notificationPushMetadata } from './notification-navigation.js';
+import {notificationPushCopy} from './notification-copy.js';
 
 export const pushEnabled=()=>process.env.NOTIFICATION_PUSH_ENABLED==='true';
 export function relayConfiguration(relayUrl,relaySecret) {
@@ -32,8 +33,9 @@ export function createFcmSender({Auth=GoogleAuth,http=axios}={}) {
   let cached;
   return async row=>{
     const {project,keyFile,relayUrl,relaySecret}=pushConfiguration();
+    const notification=notificationPushCopy(row);
     if(relayUrl){
-      await sendRelayPayload({relayUrl,relaySecret},{token:row.token,notificationId:row.notification_id,type:row.type,target:row.target,data:notificationPushMetadata(row)},http);
+      await sendRelayPayload({relayUrl,relaySecret},{token:row.token,notificationId:row.notification_id,type:row.type,target:row.target,data:notificationPushMetadata(row),notification},http);
       return;
     }
     if(!cached||cached.keyFile!==keyFile)cached={keyFile,auth:new Auth({keyFile,scopes:['https://www.googleapis.com/auth/firebase.messaging']})};
@@ -42,9 +44,9 @@ export function createFcmSender({Auth=GoogleAuth,http=axios}={}) {
       timeout=setTimeout(()=>reject(Object.assign(new Error('FCM authorization timed out.'),{code:'FCM_AUTH_TIMEOUT'})),10000);
     })]).finally(()=>clearTimeout(timeout));
     if(!token)throw Object.assign(new Error('FCM authorization unavailable.'),{code:'FCM_AUTH'});
-    // Lock-screen text never contains private business content.
+    // Only typed action copy and a privacy-filtered actor label reach the lock screen.
     await http.post(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(project)}/messages:send`,{
-      message:{token:row.token,notification:{title:'Artictern',body:'Open Artictern to view your update.'},
+      message:{token:row.token,notification,
         data:{notificationId:row.notification_id,type:row.type,targetType:row.target.type,targetId:row.target.id,...notificationPushMetadata(row)},
         android:{ttl:'86400s',notification:{tag:row.notification_id}},
         apns:{headers:{'apns-collapse-id':row.notification_id}},

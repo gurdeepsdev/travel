@@ -1,7 +1,7 @@
 const origin = 'https://artictern.com';
 const link = (path, id) => `${origin}/${path}/${encodeURIComponent(id)}`;
 
-export function notificationNavigation(row, targetUser = null, conversation = null) {
+export function notificationNavigation(row, targetUser = null, conversation = null, comment = null) {
   const { type, id } = row.target;
   const params = {};
   let screen = 'NOTIFICATIONS', deepLink = null;
@@ -13,6 +13,12 @@ export function notificationNavigation(row, targetUser = null, conversation = nu
     }
   } else if (type === 'POST') {
     params.postId = id; screen = 'POST'; deepLink = link('post', id);
+  } else if(type==='COMMENT'){
+    params.commentId=id;
+    if(comment?.post_id){
+      params.postId=comment.post_id;screen='POST';deepLink=link('post',comment.post_id);
+      if(comment.parent_comment_id)params.parentCommentId=comment.parent_comment_id;
+    }
   } else if (type === 'ITINERARY') {
     params.itineraryId = id; screen = 'ITINERARY'; deepLink = link('itinerary', id);
   } else if (type === 'COMMUNITY') {

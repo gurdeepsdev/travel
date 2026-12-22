@@ -29,3 +29,9 @@ test('push metadata is string-only, bounded and excludes private actor fields',(
   expect(data).toEqual({deepLink:`https://artictern.com/post/${id}`,navigationScreen:'POST',postId:id,actorId:id,actorUsername:'tester',actorDisplayName:'Test User'});
   expect(Object.values(data).every(v=>typeof v==='string')).toBe(true);
 });
+test('comment navigation uses verified parent post and optional parent comment context without inventing comment URLs',()=>{
+  const postId='22222222-2222-4222-8222-222222222222',parentId='33333333-3333-4333-8333-333333333333';
+  const navigation=notificationNavigation(row('COMMENT','COMMENT_REPLY_RECEIVED'),null,null,{post_id:postId,parent_comment_id:parentId});
+  expect(navigation).toEqual({deepLink:`https://artictern.com/post/${postId}`,screen:'POST',params:{commentId:id,postId,parentCommentId:parentId}});
+  expect(notificationPushMetadata({...row('COMMENT','COMMENT_REPLY_RECEIVED'),navigation})).toEqual({deepLink:`https://artictern.com/post/${postId}`,navigationScreen:'POST',commentId:id,postId,parentCommentId:parentId});
+});
