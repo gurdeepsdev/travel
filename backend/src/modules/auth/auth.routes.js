@@ -1,4 +1,5 @@
 import { Router } from "express";
+import googleRouter from './google/google.routes.js';
 import currentSessionDeviceRouter from './current-session-device.routes.js';
 
 import AuthController from "./auth.controller.js";
@@ -16,6 +17,7 @@ import AuthMiddleware from "../../middleware/auth.middleware.js";
 
 
 const router = Router();
+router.use(googleRouter);
 router.use(currentSessionDeviceRouter);
 
 router.post(
