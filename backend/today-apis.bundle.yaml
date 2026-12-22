@@ -34,6 +34,66 @@ tags:
   - name: Itinerary Groups
   - name: Visited City Itineraries
 paths:
+  /auth/google:
+    post:
+      tags: [Authentication]
+      summary: Sign in or register using a verified Google ID token
+      operationId: signInWithGoogle
+      security: []
+      description: >-
+        Separate from OTP login. Configuration is pending; returns 503 until
+        GOOGLE_SIGN_IN_CLIENT_IDS is configured. Google sub identifies the account.
+        Never silently links matching emails (409). Inactive/restricted accounts
+        cannot sign in. New users receive a blank onboarding profile. No OTP is
+        required and no phone verification is implied. Rate limit 10 requests/minute/IP
+        per process. Returns normal app tokens, not Google credentials.
+      parameters:
+        - in: header
+          name: x-device-name
+          schema: {type: string, minLength: 1, maxLength: 50}
+        - in: header
+          name: x-device-type
+          schema: {type: string, minLength: 1, maxLength: 100}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [idToken]
+              properties:
+                idToken:
+                  type: string
+                  minLength: 1
+                  maxLength: 16384
+                  writeOnly: true
+                  description: ID token from Google SDK using an approved server client ID.
+      responses:
+        '200':
+          description: Login successful. Cache-Control no-store. Session hash is never returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success: {type: boolean, enum: [true]}
+                  message: {type: string}
+                  data:
+                    type: object
+                    required: [user, session, accessToken, refreshToken]
+                    properties:
+                      user: {type: object, description: App user record.}
+                      session: {type: object, description: App session metadata without refresh-token hash.}
+                      accessToken: {type: string}
+                      refreshToken: {type: string}
+        '400': {description: Invalid request body or device metadata.}
+        '401': {description: Invalid expired or unverified Google ID token.}
+        '403': {description: Inactive or moderation-restricted account.}
+        '409': {description: Matching email exists; explicit account linking required.}
+        '429': {description: Google sign-in IP rate limit exceeded.}
+        '503': {description: Google sign-in configuration pending or provider unavailable.}
   /lingua/attempts/{attemptId}/share:
     post:
       tags:
