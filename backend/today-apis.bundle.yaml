@@ -7276,6 +7276,9 @@ paths:
         locationApplied and places, without pagination. Missing catalog matches or
         catalog outages can return fewer places or an empty list, with no
         image-less fallback. Reuses catalog caching and request coalescing.
+        Each place includes city.googleCityPlaceId from its actual parent city's
+        stored GOOGLE_PLACES provider ID; null for missing, blank or non-Google
+        mappings. city.id remains the internal UUID, not a Google Place ID.
       operationId: getExplorePlaces
       parameters:
         - name: latitude
@@ -12184,7 +12187,12 @@ components:
             - id
             - name
             - officialName
+            - googleCityPlaceId
           properties:
+            googleCityPlaceId:
+              type: string
+              nullable: true
+              description: Trimmed stored Google Place ID of the actual parent city; null when unavailable. Never the attraction provider ID or internal city UUID.
             id:
               type: string
               format: uuid

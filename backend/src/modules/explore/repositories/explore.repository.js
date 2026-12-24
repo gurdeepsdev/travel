@@ -487,6 +487,11 @@ class ExploreRepository {
         city.official_name
           AS city_official_name,
 
+        CASE WHEN city.provider = 'GOOGLE_PLACES'
+          THEN NULLIF(btrim(city.provider_id), '')
+          ELSE NULL
+        END AS google_city_place_id,
+
         country.id
           AS country_id,
 
