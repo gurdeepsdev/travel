@@ -1,4 +1,5 @@
 import app from "./app.js";
+import {startPushDeviceCleanupWorker,stopPushDeviceCleanupWorker} from './realtime/push-device-cleanup.worker.js';
 import {startModerationWorker,stopModerationWorker} from './realtime/moderation.worker.js';
 import { startNotificationOutboxWorker, stopNotificationOutboxWorker } from './realtime/notification-outbox.worker.js';
 import { startNotificationPushWorker, stopNotificationPushWorker } from './realtime/notification-push.worker.js';
@@ -25,6 +26,7 @@ const PORT = env.APP_PORT;
 
 async function bootstrap() {
   await connectInfrastructure();
+  startPushDeviceCleanupWorker();
 
   const httpServer = createServer(app);
   initializeRealtimeServer(httpServer);
@@ -42,6 +44,7 @@ async function bootstrap() {
   });
 
   const shutdown = () => {
+    stopPushDeviceCleanupWorker();
     stopEngagementOutboxWorker();
     stopChatOutboxWorker();
     stopModerationWorker();
