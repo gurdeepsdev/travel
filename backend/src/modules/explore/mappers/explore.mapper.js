@@ -290,6 +290,9 @@ class ExploreMapper {
         id:
           row.city_id,
 
+        googleCityPlaceId:
+          row.google_city_place_id ?? null,
+
         name:
           row.city_name,
 

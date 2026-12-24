@@ -2,8 +2,23 @@
 
 `GET /api/v1/explore/places` keeps its public query and response contract:
 `latitude` and `longitude` together, optional `radiusKm` (default 50, maximum
-500), `limit` (default 10, maximum 20). No cursor or new response fields.
+500), `limit` (default 10, maximum 20). No cursor.
 The success envelope contains `data: {locationApplied, places}`.
+
+Each place includes `city.googleCityPlaceId`: the trimmed stored `provider_id`
+of its actual parent `poi.cities` row, only when `provider='GOOGLE_PLACES'`.
+Missing/blank/non-Google mappings return explicit `null`. `city.id` remains the
+internal city UUID; neither that UUID nor the attraction's own provider ID is
+substituted as a Google city ID. Frontend should use `city.googleCityPlaceId` for
+the itinerary Google-city identifier, handling null as an unavailable mapping.
+
+```json
+{"city":{"id":"<internal city UUID>","googleCityPlaceId":"<parent city Google Place ID>","name":"Delhi","officialName":"Delhi"}}
+```
+
+This is an additive field in the shared Explore place mapper/schema (also used
+by city places/feed). Existing fields, content, order, filtering and pagination
+are retained. There is no external Google lookup, backfill or migration.
 
 Only local open POIs in active cities matching the published image catalog are
 eligible. The same catalog service as `/explore/cities/{cityId}/places` supplies
