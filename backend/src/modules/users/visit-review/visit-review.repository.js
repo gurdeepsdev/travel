@@ -70,6 +70,8 @@ class VisitReviewRepository {
         icon_asset_id=$2,review_details=review_details||jsonb_build_object('review',$3::jsonb),updated_at=CURRENT_TIMESTAMP WHERE id=$1`,[collection.id,icon.id,JSON.stringify(review)]);
       else if(targetType==='CITY')await client.query(`UPDATE users.collection SET review_status='REJECTED',
         review_details=review_details||jsonb_build_object('review',$2::jsonb),updated_at=CURRENT_TIMESTAMP WHERE id=$1`,[id,JSON.stringify(review)]);
+      if(targetType==='PLACE')await client.query(`INSERT INTO users.visit_verification_event_outbox(review_id,user_id)
+        VALUES($1,$2) ON CONFLICT(review_id) DO NOTHING`,[audit.id,row.user_id]);
       return {updated:true,decision:input.decision,reviewId:audit.id};
     });
   }

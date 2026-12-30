@@ -1,4 +1,5 @@
 import app from "./app.js";
+import {startVisitVerificationOutboxWorker,stopVisitVerificationOutboxWorker} from './realtime/visit-verification-outbox.worker.js';
 import {startPushDeviceCleanupWorker,stopPushDeviceCleanupWorker} from './realtime/push-device-cleanup.worker.js';
 import {startModerationWorker,stopModerationWorker} from './realtime/moderation.worker.js';
 import { startNotificationOutboxWorker, stopNotificationOutboxWorker } from './realtime/notification-outbox.worker.js';
@@ -30,6 +31,7 @@ async function bootstrap() {
 
   const httpServer = createServer(app);
   initializeRealtimeServer(httpServer);
+  startVisitVerificationOutboxWorker();
   startEngagementOutboxWorker();
   startChatOutboxWorker();
   startModerationWorker();
@@ -44,6 +46,7 @@ async function bootstrap() {
   });
 
   const shutdown = () => {
+    stopVisitVerificationOutboxWorker();
     stopPushDeviceCleanupWorker();
     stopEngagementOutboxWorker();
     stopChatOutboxWorker();
