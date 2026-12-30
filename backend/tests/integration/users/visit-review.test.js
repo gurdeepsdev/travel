@@ -8,11 +8,13 @@ import {userInfo} from 'node:os';
 import {randomUUID,generateKeyPairSync} from 'node:crypto';
 import jwt from 'jsonwebtoken';
 let directory,pool,admin,user,city,icon,evidence,submission,place;
-let failAudit=false,failDashboardAudit=false;
+let failAudit=false,failDashboardAudit=false,failOutbox=false;
 const db={query:(...args)=>pool.query(...args),transaction:async fn=>{
-  const c=await pool.connect();try{await c.query('BEGIN');const result=await fn({query:(sql,args)=>{if(failAudit&&sql.includes('INSERT INTO users.visit_verification_reviews'))throw Error('audit failed');if(failDashboardAudit&&sql.includes('SET dashboard_issuer'))throw Error('dashboard audit failed');return c.query(sql,args);}});await c.query('COMMIT');return result;}catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}
+  const c=await pool.connect();try{await c.query('BEGIN');const result=await fn({query:(sql,args)=>{if(failAudit&&sql.includes('INSERT INTO users.visit_verification_reviews'))throw Error('audit failed');if(failDashboardAudit&&sql.includes('SET dashboard_issuer'))throw Error('dashboard audit failed');if(failOutbox&&sql.includes('INSERT INTO users.visit_verification_event_outbox'))throw Error('outbox failed');return c.query(sql,args);}});await c.query('COMMIT');return result;}catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}
 }};
 jest.unstable_mockModule('../../../src/database/database-manager.js',()=>({default:db}));
+jest.unstable_mockModule('../../../src/realtime/realtime-server.js',()=>({emitUserEvent:jest.fn()}));
+const {processVisitVerificationOutbox}=await import('../../../src/realtime/visit-verification-outbox.worker.js');
 jest.unstable_mockModule('../../../src/middleware/auth.middleware.js',()=>({default:{authenticate:(req,res,next)=>{
   const id=req.get('Authorization')?.replace('Bearer ','');if(!id)return res.sendStatus(401);req.user={id};next();
 }}}));
@@ -56,6 +58,8 @@ async function profileCollections(){
       CREATE TABLE users.collection(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),user_id uuid,city_id uuid,collections_name text,icon_asset_id uuid,verification_asset_id uuid,verification_status boolean DEFAULT false,is_preference boolean DEFAULT false,visited_at timestamptz DEFAULT now(),created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),UNIQUE(user_id,city_id));
       CREATE TABLE users.visited_places(id uuid PRIMARY KEY,user_id uuid,place_id uuid,collections_id uuid,verification_asset_id uuid,verification_status text,verification_details jsonb DEFAULT '{}',created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),visited_at timestamptz DEFAULT now(),visit_source text);`);
     await pool.query(readFileSync(new URL('../../../src/database/migrations/095_visit_verification_reviews.sql',import.meta.url),'utf8'));
+    const eventMigration=readFileSync(new URL('../../../src/database/migrations/109_visit_verification_realtime.sql',import.meta.url),'utf8');
+    await pool.query(eventMigration);await pool.query(eventMigration);
     const dashboardMigration=readFileSync(new URL('../../../src/database/migrations/099_dashboard_visit_review_identity.sql',import.meta.url),'utf8');
     await pool.query(dashboardMigration);await pool.query(dashboardMigration);
     const limits=readFileSync(new URL('../../../src/database/migrations/052_upgrade_visited_place_verification.sql',import.meta.url),'utf8');
@@ -63,7 +67,7 @@ async function profileCollections(){
   },30000);
   afterAll(async()=>{delete process.env.VISIT_REVIEW_ADMIN_USER_IDS;await pool?.end();if(directory){try{execFileSync('pg_ctl',['-D',`${directory}/data`,'-m','fast','-w','stop'],{stdio:'pipe'});}finally{rmSync(directory,{recursive:true,force:true});}}});
   beforeEach(async()=>{
-    failAudit=false;failDashboardAudit=false;media.mockClear();await pool.query('TRUNCATE users.visit_verification_reviews,users.visited_places,users.collection,users.profiles,poi.places,poi.cities,poi.countries,media.assets,auth.users CASCADE');
+    failAudit=false;failDashboardAudit=false;failOutbox=false;media.mockClear();await pool.query('TRUNCATE users.visit_verification_reviews,users.visited_places,users.collection,users.profiles,poi.places,poi.cities,poi.countries,media.assets,auth.users CASCADE');
     [admin,user,city,icon,evidence,submission,place]=Array.from({length:7},randomUUID);
     process.env.VISIT_REVIEW_ADMIN_USER_IDS=admin;
     await pool.query('INSERT INTO auth.users(id) VALUES($1),($2)',[admin,user]);
@@ -261,5 +265,91 @@ async function profileCollections(){
     await pool.query('UPDATE users.collection SET verification_asset_id=$2,verification_status=true WHERE id=$1',[submission,fresh]);
     const row=await repo.detail('CITY',submission);expect(row.status).toBe('VERIFIED');expect(row.details).toEqual({});
     expect((await pool.query('SELECT * FROM users.visit_verification_reviews')).rows).toHaveLength(1);
+  });
+  test.each(['VERIFIED','REJECTED'])('PLACE %s enqueues once and dispatches only to its owner',async decision=>{
+    const id=await addPlace(),emit=jest.fn();
+    const body=review(decision,decision==='REJECTED'?{reason:'Wrong place'}:{});
+    const responses=await Promise.all([api('post',`/PLACE/${id}/review`,body),api('post',`/PLACE/${id}/review`,body)]);
+    expect(responses.every(r=>r.status===200)).toBe(true);
+    expect(responses.map(r=>r.body.data.updated).sort()).toEqual([false,true]);
+    const queued=(await pool.query('SELECT * FROM users.visit_verification_event_outbox')).rows;
+    expect(queued).toHaveLength(1);expect(queued[0].completed_at).toBeNull();expect(emit).not.toHaveBeenCalled();
+    await processVisitVerificationOutbox(emit);await processVisitVerificationOutbox(emit);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(user,'visit.verification.updated',{
+      eventId:String(queued[0].id),reviewId:queued[0].review_id,targetType:'PLACE',verificationId:id,
+      status:decision,reviewedAt:expect.any(String),collectionId:submission,cityId:city,placeId:place,
+    });
+    expect((await pool.query('SELECT outcome FROM users.visit_verification_event_outbox')).rows[0].outcome).toBe('DISPATCHED');
+    expect((await pool.query('SELECT is_preference FROM users.collection WHERE id=$1',[submission])).rows[0].is_preference).toBe(false);
+  });
+  test('outbox failure rolls back place status, city badge and audit',async()=>{
+    const id=await addPlace();failOutbox=true;
+    expect((await api('post',`/PLACE/${id}/review`,review())).status).toBe(500);
+    expect((await repo.detail('PLACE',id)).status).toBe('PENDING');
+    expect((await pool.query('SELECT verification_status FROM users.collection WHERE id=$1',[submission])).rows[0].verification_status).toBe(false);
+    expect((await pool.query('SELECT * FROM users.visit_verification_reviews')).rows).toHaveLength(0);
+    expect((await pool.query('SELECT * FROM users.visit_verification_event_outbox')).rows).toHaveLength(0);
+  });
+  test('transport failure persists retries and stable eventId without repeating the review',async()=>{
+    const id=await addPlace();await api('post',`/PLACE/${id}/review`,review());
+    const emit=jest.fn().mockRejectedValueOnce(Error('transport unavailable')).mockResolvedValue(undefined);
+    await processVisitVerificationOutbox(emit);
+    const row=(await pool.query('SELECT * FROM users.visit_verification_event_outbox')).rows[0];
+    expect(row.attempts).toBe(1);expect(row.completed_at).toBeNull();expect(row.next_attempt_at.getTime()).toBeGreaterThan(row.created_at.getTime());
+    await processVisitVerificationOutbox(emit);expect(emit).toHaveBeenCalledTimes(1);
+    await pool.query('UPDATE users.visit_verification_event_outbox SET next_attempt_at=now()');
+    await processVisitVerificationOutbox(emit);expect(emit).toHaveBeenCalledTimes(2);
+    expect(emit.mock.calls[0][2].eventId).toBe(emit.mock.calls[1][2].eventId);
+    expect((await pool.query('SELECT * FROM users.visit_verification_reviews')).rows).toHaveLength(1);
+  });
+  test.each(['evidence','deleted','inactive'])('suppresses %s source before dispatch',async change=>{
+    const id=await addPlace();await api('post',`/PLACE/${id}/review`,review());
+    if(change==='evidence')await pool.query("UPDATE users.visited_places SET verification_asset_id=$2,verification_status='PENDING' WHERE id=$1",[id,randomUUID()]);
+    if(change==='deleted')await pool.query('DELETE FROM users.visited_places WHERE id=$1',[id]);
+    if(change==='inactive')await pool.query("UPDATE auth.users SET status='INACTIVE' WHERE id=$1",[user]);
+    const emit=jest.fn();await processVisitVerificationOutbox(emit);expect(emit).not.toHaveBeenCalled();
+    expect((await pool.query('SELECT outcome FROM users.visit_verification_event_outbox')).rows[0].outcome).toBe(change==='inactive'?'INACTIVE':'SUPERSEDED');
+  });
+  test('CITY review remains unchanged and creates no place event',async()=>{
+    await api('post',`/CITY/${submission}/review`,review());
+    expect((await pool.query('SELECT * FROM users.visit_verification_event_outbox')).rows).toHaveLength(0);
+  });
+  test('dashboard PLACE review shares the same durable event without changing reviewer identity',async()=>{
+    await mapDashboard();const id=await addPlace();
+    expect((await dashboardCall('post',`/PLACE/${id}/review`,review())).status).toBe(200);
+    expect((await pool.query('SELECT * FROM users.visit_verification_event_outbox')).rows).toHaveLength(1);
+    expect((await pool.query('SELECT dashboard_user_id FROM users.visit_verification_reviews')).rows[0].dashboard_user_id).toBe(dashboardId);
+  });
+  test('locked outbox rows are skipped until the competing worker releases them',async()=>{
+    const id=await addPlace();await api('post',`/PLACE/${id}/review`,review());
+    const c=await pool.connect(),emit=jest.fn();
+    try {
+      await c.query('BEGIN');await c.query('SELECT id FROM users.visit_verification_event_outbox FOR UPDATE');
+      await processVisitVerificationOutbox(emit);expect(emit).not.toHaveBeenCalled();
+    } finally {await c.query('ROLLBACK');c.release();}
+    await processVisitVerificationOutbox(emit);expect(emit).toHaveBeenCalledTimes(1);
+  });
+  test('uncommitted reviews cannot dispatch and rolled-back rows never dispatch',async()=>{
+    const id=await addPlace(),c=await pool.connect(),emit=jest.fn();
+    try {
+      await c.query('BEGIN');
+      const {rows:[audit]}=await c.query(`INSERT INTO users.visit_verification_reviews
+        (target_type,submission_id,evidence_asset_id,user_id,reviewer_id,decision)
+        VALUES('PLACE',$1,$2,$3,$4,'VERIFIED') RETURNING id`,[id,evidence,user,admin]);
+      await c.query("UPDATE users.visited_places SET verification_status='VERIFIED' WHERE id=$1",[id]);
+      await c.query('INSERT INTO users.visit_verification_event_outbox(review_id,user_id) VALUES($1,$2)',[audit.id,user]);
+      await processVisitVerificationOutbox(emit);expect(emit).not.toHaveBeenCalled();
+    } finally {await c.query('ROLLBACK');c.release();}
+    await processVisitVerificationOutbox(emit);expect(emit).not.toHaveBeenCalled();
+    expect((await pool.query('SELECT * FROM users.visit_verification_event_outbox')).rows).toHaveLength(0);
+  });
+  test('PLACE self-review, stale evidence and missing review permission enqueue nothing',async()=>{
+    const id=await addPlace();
+    expect((await api('post',`/PLACE/${id}/review`,review(),user)).status).toBe(403);
+    process.env.VISIT_REVIEW_ADMIN_USER_IDS=`${admin},${user}`;
+    expect((await api('post',`/PLACE/${id}/review`,review(),user)).status).toBe(403);
+    expect((await api('post',`/PLACE/${id}/review`,review('VERIFIED',{evidenceAssetId:randomUUID()}))).status).toBe(409);
+    expect((await pool.query('SELECT * FROM users.visit_verification_event_outbox')).rows).toHaveLength(0);
   });
 });
