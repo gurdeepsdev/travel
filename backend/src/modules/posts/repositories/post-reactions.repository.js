@@ -1,5 +1,5 @@
 import Database from "../../../database/database-manager.js";
-import Notifications from "../../notifications/notification.repository.js";
+import {notifyPostAction} from './social-action-notifications.js';
 
 class PostReactionsRepository {
   /**
@@ -180,23 +180,7 @@ class PostReactionsRepository {
       rows[0];
 
     if (firstRow.reaction_created) {
-      const { rows: [post] } = await client.query(`
-        SELECT p.user_id FROM explore.posts p
-        JOIN users.profiles profile ON profile.user_id=p.user_id AND profile.deleted_at IS NULL
-        WHERE p.id=$1 AND p.deleted_at IS NULL AND p.user_id<>$2
-        AND NOT EXISTS (SELECT 1 FROM users.blocked_users b WHERE
-          (b.user_id=p.user_id AND b.blocked_user_id=$2) OR
-          (b.user_id=$2 AND b.blocked_user_id=p.user_id))
-      `, [postId, userId]);
-      if (post) await Notifications.createInTransaction(client, {
-        userId: post.user_id,
-        actorId: userId,
-        eventKey: `post-reaction:${firstRow.id}:received`,
-        type: 'POST_REACTION_RECEIVED',
-        title: 'New post reaction',
-        body: 'Someone reacted to your post.',
-        target: { type: 'POST', id: postId },
-      });
+      await notifyPostAction(client,{postId,actorId:userId,type:'POST_REACTION_RECEIVED'});
     }
 
     return {

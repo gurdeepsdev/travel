@@ -165,6 +165,7 @@ describe("ItineraryExpensesService", () => {
     });
     expect(repositoryMock.update).toHaveBeenCalledWith({
       expenseId: "55555555-5555-4555-8555-555555555555",
+      actorId:userA,
       input: { title: "Updated dinner", description: null },
     });
     expect(result.expense.title).toBe("Updated dinner");

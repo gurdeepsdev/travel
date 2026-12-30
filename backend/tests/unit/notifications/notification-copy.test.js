@@ -2,6 +2,18 @@ import {actorName,notificationPushCopy,chatPushCopy,socialNotificationCopy} from
 const actor={displayName:' Sparsh ',username:'sparsh',email:'private@example.com'};
 test.each([
   ['POST_REACTION_RECEIVED','Sparsh reacted to your post.'],
+  ['POST_REPOST_RECEIVED','Sparsh reposted your post.'],
+  ['POST_BEEN_THERE_RECEIVED','Sparsh marked Been There on your post.'],
+  ['COMMENT_LIKE_RECEIVED','Sparsh liked your comment.'],
+  ['POST_TAG_RECEIVED','Sparsh tagged you in a post.'],
+  ['SHARED_EXPENSE_ADDED','Sparsh added a shared expense.'],
+  ['EXPENSE_SHARE_EDITED','Sparsh updated a shared expense.'],
+  ['SHARED_EXPENSE_DELETED','Sparsh removed a shared expense.'],
+  ['EXPENSE_SETTLEMENT_CREATED','Sparsh recorded a settlement for your review.'],
+  ['EXPENSE_SETTLEMENT_CONFIRMED','Sparsh confirmed your settlement.'],
+  ['EXPENSE_SETTLEMENT_REJECTED','Sparsh rejected your settlement.'],
+  ['EXPENSE_SETTLEMENT_CANCELLED','Sparsh cancelled a settlement.'],
+  ['MANUAL_SETTLE_UP_REMINDER','Sparsh sent you a payment reminder.'],
   ['POST_COMMENT_RECEIVED','Sparsh commented on your post.'],
   ['COMMENT_REPLY_RECEIVED','Sparsh replied to your comment.'],
   ['CONNECTION_REQUEST_RECEIVED','Sparsh sent you a connection request.'],

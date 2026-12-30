@@ -2,6 +2,18 @@ const clean=(value,max)=>typeof value==='string'?value.replace(/[\u0000-\u001f\u
 export const actorName=actor=>clean(actor?.displayName,120)||clean(actor?.username,120)||'Someone';
 const social={
   POST_REACTION_RECEIVED:['New post reaction',name=>`${name} reacted to your post.`],
+  POST_REPOST_RECEIVED:['New repost',name=>`${name} reposted your post.`],
+  POST_BEEN_THERE_RECEIVED:['New Been There',name=>`${name} marked Been There on your post.`],
+  COMMENT_LIKE_RECEIVED:['New comment like',name=>`${name} liked your comment.`],
+  POST_TAG_RECEIVED:['Tagged in a post',name=>`${name} tagged you in a post.`],
+  SHARED_EXPENSE_ADDED:['New shared expense',name=>`${name} added a shared expense.`],
+  EXPENSE_SHARE_EDITED:['Shared expense updated',name=>`${name} updated a shared expense.`],
+  SHARED_EXPENSE_DELETED:['Shared expense removed',name=>`${name} removed a shared expense.`],
+  EXPENSE_SETTLEMENT_CREATED:['Settlement request',name=>`${name} recorded a settlement for your review.`],
+  EXPENSE_SETTLEMENT_CONFIRMED:['Settlement confirmed',name=>`${name} confirmed your settlement.`],
+  EXPENSE_SETTLEMENT_REJECTED:['Settlement rejected',name=>`${name} rejected your settlement.`],
+  EXPENSE_SETTLEMENT_CANCELLED:['Settlement cancelled',name=>`${name} cancelled a settlement.`],
+  MANUAL_SETTLE_UP_REMINDER:['Payment reminder',name=>`${name} sent you a payment reminder.`],
   POST_COMMENT_RECEIVED:['New comment',name=>`${name} commented on your post.`],
   COMMENT_REPLY_RECEIVED:['New reply',name=>`${name} replied to your comment.`],
   POST_OR_COMMENT_MENTION_RECEIVED:['New mention',(name,type)=>`${name} mentioned you in a ${type==='COMMENT'?'comment':'post'}.`],

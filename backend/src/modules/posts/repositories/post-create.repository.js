@@ -1,3 +1,5 @@
+import {notifyPostTags} from './social-action-notifications.js';
+
 class PostCreateRepository {
   async findCreatorPrivacy({
     client,
@@ -418,6 +420,7 @@ class PostCreateRepository {
       ],
     );
 
+    await notifyPostTags(client,{postId,actorId:userId,userIds:rows.map(row=>row.tagged_user_id)});
     return rows;
   }
 }
