@@ -9035,6 +9035,16 @@ components:
                     createdAt: { type: string, format: date-time }
                     updatedAt: { type: string, format: date-time }
     AppNotification:
+      description: >-
+        Social events include POST_REACTION_RECEIVED, POST_REPOST_RECEIVED,
+        POST_BEEN_THERE_RECEIVED, COMMENT_LIKE_RECEIVED and POST_TAG_RECEIVED.
+        Repeat likes from the same actor on the same target reuse one history
+        identity and do not enqueue another push; unlike does not erase history.
+        Expense events include SHARED_EXPENSE_ADDED, EXPENSE_SHARE_EDITED,
+        SHARED_EXPENSE_DELETED, MANUAL_SETTLE_UP_REMINDER and
+        EXPENSE_SETTLEMENT_CREATED/CONFIRMED/REJECTED/CANCELLED. Actor-aware copy
+        and navigation are returned without changing the notification envelope.
+        Financial events navigate to the authorized itinerary expense context.
       type: object
       required: [id, type, category, priority, actorId, actor, deepLink, navigation, title, body, target, readAt, createdAt]
       properties:

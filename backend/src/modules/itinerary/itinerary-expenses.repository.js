@@ -1,4 +1,5 @@
 import Database from "../../database/database-manager.js";
+import {expenseAudience,notifyExpenseEvent,financialSnapshot} from './expense-notifications.js';
 import { lockExpenseParticipants, lockExpenseRecord } from "./expense-write-lock.js";
 
 class ItineraryExpensesRepository {
@@ -94,6 +95,7 @@ class ItineraryExpensesRepository {
         splitRows.push(splitResult.rows[0]);
       }
 
+      await notifyExpenseEvent(client,{tripId,actorId:createdBy,userIds:[input.paidBy,...splits.map(s=>s.userId)],type:'SHARED_EXPENSE_ADDED',identity:expense.id});
       return { expense, splits: splitRows };
     });
   }
@@ -277,10 +279,12 @@ class ItineraryExpensesRepository {
     return rows[0] ?? null;
   }
 
-  async update({ expenseId, input }) {
+  async update({ expenseId, input, actorId }) {
     return Database.transaction(async (client) => {
       await lockExpenseRecord(client, expenseId);
       const has = (field) => Object.hasOwn(input, field);
+      const audience=await expenseAudience(client,expenseId);
+      const {rows:[before]}=await client.query('SELECT * FROM trip.trip_expenses WHERE id=$1',[expenseId]);
       const { rows } = await client.query(
         `
           UPDATE trip.trip_expenses
@@ -310,13 +314,18 @@ class ItineraryExpensesRepository {
           has("locationName"), input.locationName ?? null,
         ],
       );
+      if(rows[0]&&audience&&financialSnapshot(before)!==financialSnapshot(rows[0]))await notifyExpenseEvent(client,
+        {...audience,actorId,userIds:[...audience.userIds,rows[0].paid_by],type:'EXPENSE_SHARE_EDITED'});
       return rows[0] ?? null;
     });
   }
 
-  async replaceSplits({ expenseId, amount, splitType, splits }) {
+  async replaceSplits({ expenseId, amount, splitType, splits, actorId }) {
     return Database.transaction(async (client) => {
       await lockExpenseRecord(client, expenseId);
+      const audience=await expenseAudience(client,expenseId);
+      const {rows:[before]}=await client.query('SELECT * FROM trip.trip_expenses WHERE id=$1',[expenseId]);
+      const {rows:oldSplits}=await client.query('SELECT user_id,amount,percentage FROM trip.trip_expense_splits WHERE expense_id=$1 ORDER BY user_id',[expenseId]);
       const expenseResult = await client.query(
         `
           UPDATE trip.trip_expenses
@@ -347,13 +356,17 @@ class ItineraryExpensesRepository {
         );
         rows.push(result.rows[0]);
       }
+      const normalized=rows.map(({user_id,amount,percentage})=>({user_id,amount,percentage})).sort((a,b)=>a.user_id.localeCompare(b.user_id));
+      if(audience&&(financialSnapshot(before)!==financialSnapshot(expenseResult.rows[0])||JSON.stringify(oldSplits)!==JSON.stringify(normalized)))
+        await notifyExpenseEvent(client,{...audience,actorId,userIds:[...audience.userIds,...splits.map(s=>s.userId)],type:'EXPENSE_SHARE_EDITED'});
       return { expense: expenseResult.rows[0], splits: rows };
     });
   }
 
-  async softDelete({ expenseId }) {
+  async softDelete({ expenseId, actorId }) {
     return Database.transaction(async (client) => {
       await lockExpenseRecord(client, expenseId);
+      const audience=await expenseAudience(client,expenseId);
       const { rows } = await client.query(
         `UPDATE trip.trip_expenses
          SET deleted_at = CURRENT_TIMESTAMP,
@@ -362,6 +375,7 @@ class ItineraryExpensesRepository {
          RETURNING id, deleted_at`,
         [expenseId],
       );
+      if(rows[0]&&audience)await notifyExpenseEvent(client,{...audience,actorId,type:'SHARED_EXPENSE_DELETED',identity:expenseId});
       return rows[0] ?? null;
     });
   }

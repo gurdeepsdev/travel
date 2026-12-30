@@ -4,7 +4,10 @@ const repository = {
   findAccessibleTrip: jest.fn(), findActiveParticipantIds: jest.fn(),
   getBalances: jest.fn(),
 };
-const redis = { set: jest.fn() };
+const redis = { set: jest.fn(),del:jest.fn() };
+const notifyExpenseEvent=jest.fn();
+jest.unstable_mockModule('../../../src/modules/itinerary/expense-notifications.js',()=>({notifyExpenseEvent}));
+jest.unstable_mockModule('../../../src/database/database-manager.js',()=>({default:{transaction:fn=>fn({})}}));
 const emitUserEvent = jest.fn();
 jest.unstable_mockModule(
   "../../../src/modules/itinerary/itinerary-expenses.repository.js",
@@ -50,5 +53,10 @@ describe("ItineraryExpenseRemindersService", () => {
     await expect(service.create({ itineraryId, userId: creditor,
       input: { userId: debtor, currencyCode: "INR" } }))
       .rejects.toMatchObject({ code: "ITINERARY.EXPENSE_REMINDER_RATE_LIMITED" });
+  });
+  test('notification persistence failure releases reminder cooldown and emits nothing',async()=>{
+    notifyExpenseEvent.mockRejectedValueOnce(Error('journal unavailable'));
+    await expect(service.create({itineraryId,userId:creditor,input:{userId:debtor,currencyCode:'INR'}})).rejects.toThrow('journal unavailable');
+    expect(redis.del).toHaveBeenCalled();expect(emitUserEvent).not.toHaveBeenCalled();
   });
 });

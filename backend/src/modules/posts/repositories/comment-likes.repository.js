@@ -1,4 +1,5 @@
 import Database from "../../../database/database-manager.js";
+import {notifyCommentLike} from './social-action-notifications.js';
 
 class CommentLikesRepository {
   /**
@@ -286,15 +287,11 @@ async listByComment({
         created_at
     `;
 
-    const { rows } = await Database.query(
-      sql,
-      [
-        commentId,
-        userId,
-      ],
-    );
-
-    return rows[0] ?? null;
+    return Database.transaction(async client=>{
+      const {rows}=await client.query(sql,[commentId,userId]);
+      if(rows.length)await notifyCommentLike(client,{commentId,actorId:userId});
+      return rows[0]??null;
+    });
   }
 
   /**

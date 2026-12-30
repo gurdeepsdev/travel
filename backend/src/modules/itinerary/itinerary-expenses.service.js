@@ -88,6 +88,7 @@ class ItineraryExpensesService {
     }
     await Repository.replaceSplits({
       expenseId,
+      actorId:userId,
       amount: input.amount,
       splitType: input.splitType,
       splits,
@@ -109,7 +110,7 @@ class ItineraryExpensesService {
         statusCode: HttpStatus.NOT_FOUND,
       });
     }
-    const deleted = await Repository.softDelete({ expenseId });
+    const deleted = await Repository.softDelete({ expenseId,actorId:userId });
     return {
       deleted: true,
       expenseId: deleted.id,
@@ -156,7 +157,7 @@ class ItineraryExpensesService {
       });
     }
 
-    await Repository.update({ expenseId, input });
+    await Repository.update({ expenseId, input,actorId:userId });
     const expense = await Repository.findById({
       tripId: existing.resolved_trip_id,
       expenseId,

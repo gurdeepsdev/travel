@@ -1,4 +1,5 @@
 import Database from "../../database/database-manager.js";
+import {notifyExpenseEvent} from './expense-notifications.js';
 import { lockExpenseParticipants, lockExpenseTrip } from "./expense-write-lock.js";
 import ExpensesRepository from "./itinerary-expenses.repository.js";
 import AppError from "../../core/errors/app-error.js";
@@ -50,6 +51,7 @@ class ItineraryExpenseSettlementsRepository {
            ON receiver.user_id = inserted.to_user_id AND receiver.deleted_at IS NULL`,
         [tripId, userId, input.toUserId, input.amount, input.currencyCode],
       );
+      if(rows[0])await notifyExpenseEvent(client,{tripId,actorId:userId,userIds:[input.toUserId],type:'EXPENSE_SETTLEMENT_CREATED',identity:rows[0].id});
       return rows[0];
     });
   }
@@ -117,6 +119,8 @@ class ItineraryExpenseSettlementsRepository {
          RETURNING *`,
         [settlementId, userId, status],
       );
+      if(rows[0])await notifyExpenseEvent(client,{tripId,actorId:userId,userIds:[rows[0].from_user_id,rows[0].to_user_id],
+        type:`EXPENSE_SETTLEMENT_${status}`,identity:rows[0].id});
       return rows[0] ?? null;
     });
   }

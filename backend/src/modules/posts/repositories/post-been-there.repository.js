@@ -1,4 +1,5 @@
 import Database from "../../../database/database-manager.js";
+import {notifyPostAction} from './social-action-notifications.js';
 
 class PostBeenThereRepository {
   /**
@@ -28,15 +29,19 @@ class PostBeenThereRepository {
         created_at
     `;
 
-    const result = await Database.query(sql, [
+    return Database.transaction(async client=>{
+    const result = await client.query(sql, [
       postId,
       userId,
     ]);
+
+    if(result.rowCount===1)await notifyPostAction(client,{postId,actorId:userId,type:'POST_BEEN_THERE_RECEIVED'});
 
     return {
       created: result.rowCount === 1,
       row: result.rows[0] ?? null,
     };
+    });
   }
 
   /**

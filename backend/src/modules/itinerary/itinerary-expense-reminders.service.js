@@ -4,6 +4,9 @@ import ErrorCodes from "../../shared/constants/error-codes.js";
 import HttpStatus from "../../shared/constants/http-status.js";
 import { emitUserEvent } from "../../realtime/realtime-server.js";
 import Repository from "./itinerary-expenses.repository.js";
+import Database from '../../database/database-manager.js';
+import {notifyExpenseEvent} from './expense-notifications.js';
+import {randomUUID} from 'node:crypto';
 
 class ItineraryExpenseRemindersService {
   async create({ itineraryId, userId, input }) {
@@ -37,7 +40,11 @@ class ItineraryExpenseRemindersService {
     const payload = { itineraryId, fromUserId: userId, currencyCode: input.currencyCode,
       amountOwed: Math.abs(Number(recipient.net_amount)), sentAt: new Date().toISOString() };
     try {
+      await Database.transaction(async client=>{
+      await notifyExpenseEvent(client,{tripId:trip.trip_id,actorId:userId,userIds:[input.userId],
+        type:'MANUAL_SETTLE_UP_REMINDER',identity:randomUUID()});
       emitUserEvent(input.userId, "expense.reminder.created", payload);
+      });
     } catch (error) {
       await redis.del(key);
       throw error;

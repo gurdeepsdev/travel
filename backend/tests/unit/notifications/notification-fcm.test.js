@@ -59,7 +59,9 @@ test('only typed UNREGISTERED errors disable devices, not arbitrary 400 response
   expect(classifyPushFailure(Error('private-token'),5)).toMatchObject({code:'FCM_SEND_FAILED',terminal:true});
   expect(classifyPushFailure(Error('private-token'),1)).toMatchObject({code:'FCM_SEND_FAILED',terminal:false});
 });
-test.each(['POST_REACTION_RECEIVED','POST_COMMENT_RECEIVED','COMMENT_REPLY_RECEIVED'])('%s uses identical typed visible copy in direct FCM and signed relay',async type=>{
+test.each(['POST_REACTION_RECEIVED','POST_COMMENT_RECEIVED','COMMENT_REPLY_RECEIVED','POST_REPOST_RECEIVED','POST_BEEN_THERE_RECEIVED','COMMENT_LIKE_RECEIVED','POST_TAG_RECEIVED',
+  'SHARED_EXPENSE_ADDED','EXPENSE_SHARE_EDITED','SHARED_EXPENSE_DELETED','MANUAL_SETTLE_UP_REMINDER',
+  'EXPENSE_SETTLEMENT_CREATED','EXPENSE_SETTLEMENT_CONFIRMED','EXPENSE_SETTLEMENT_REJECTED','EXPENSE_SETTLEMENT_CANCELLED'])('%s uses identical typed visible copy in direct FCM and signed relay',async type=>{
   const Auth=jest.fn(function(){this.getAccessToken=async()=>'oauth';}),http={post:jest.fn().mockResolvedValue({status:200})};
   const value={...row,type,actor:{displayName:'Sparsh'},body:'PRIVATE COMMENT'};
   await createFcmSender({Auth,http})(value);const direct=http.post.mock.calls[0][1].message;

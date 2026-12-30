@@ -1,8 +1,8 @@
 import { listing,notificationInput,preferenceUpdate } from '../../../src/modules/notifications/notification.validation.js';
 import { notificationTypes } from '../../../src/modules/notifications/notification.types.js';
 const empty={params:{},query:{}};
-test('registers the 26 original events plus community invitations, retaining disabled types',()=>{
-  expect(Object.keys(notificationTypes)).toHaveLength(27);
+test('registers original and new social/settlement events, retaining disabled types',()=>{
+  expect(Object.keys(notificationTypes)).toHaveLength(35);
   expect(notificationTypes.COMMUNITY_INVITATION_RECEIVED).toEqual({category:'GROUPS',priority:'HIGH',channels:['IN_APP','PUSH']});
   expect(notificationTypes.CUSTOM_DOCUMENT_REMINDER.enabled).toBe(false);
   expect(notificationTypes.APP_UPDATE_REQUIRED).toMatchObject({enabled:false,channels:['UI']});

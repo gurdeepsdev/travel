@@ -1,4 +1,5 @@
 import Database from "../../../database/database-manager.js";
+import {notifyPostAction} from './social-action-notifications.js';
 
 class PostRepostsRepository {
   async resolveOriginalPostId({
@@ -181,6 +182,8 @@ class PostRepostsRepository {
           `,
           [originalPostId],
         );
+
+        await notifyPostAction(client,{postId:originalPostId,actorId:userId,type:'POST_REPOST_RECEIVED'});
 
         return {
           postId: repostPost.id,
