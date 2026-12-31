@@ -52,7 +52,7 @@ test('eligible chat delivery hydrates sender and uses actual group identity for 
     .mockResolvedValueOnce({rows:[{id:row.conversation_id,group_id:group,community_id:null}]})
     .mockResolvedValue({rows:[]});
   const send=jest.fn();await processChatPush(send);
-  expect(send).toHaveBeenCalledWith(expect.objectContaining({actor_id:sender,actor:{userId:sender,username:'sender',displayName:'Sender',profilePhoto:null},navigation:{deepLink:`https://artictern.com/group/${group}`,screen:'GROUP',params:{conversationId:row.conversation_id,groupId:group}}}));
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({actor_id:sender,actor:{userId:sender,username:'sender',displayName:'Sender',profilePhoto:null},navigation:{deepLink:`https://artictern.com/chat/${row.conversation_id}`,screen:'CHAT',params:{conversationId:row.conversation_id,groupId:group}}}));
 });
 test("temporary delivery failures reserve retry with no secret logging", async () => {
   query

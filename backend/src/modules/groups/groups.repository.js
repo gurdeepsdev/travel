@@ -2,6 +2,7 @@ import Database from "../../database/database-manager.js";
 import MediaRepository from "../media/media.repository.js";
 import { publishGroupNotice } from "./group-chat-notices.service.js";
 import Notifications from "../notifications/notification.repository.js";
+import {notifyAction} from '../notifications/action-notifications.js';
 
 class GroupsRepository {
   async invitationCoverImage({ client, groupId }) {
@@ -601,6 +602,11 @@ class GroupsRepository {
         `, [invitation.itinerary_id, userId, invitation.invited_by]);
         if (existingMember?.status !== 'ACTIVE') await publishGroupNotice(client, {
           groupId: invitation.group_id, actorId: userId, memberId: userId, type: 'MEMBER_JOINED' });
+        if(existingMember?.status!=='ACTIVE')await notifyAction(client,{
+          userId:invitation.invited_by,actorId:userId,eventKey:`group-invitation:${invitationId}:joined`,
+          type:'GROUP_MEMBER_JOINED',title:'Joined successfully',body:'A member joined your group successfully.',
+          target:{type:'GROUP',id:invitation.group_id},
+        });
       }
       const { rows: [resolved] } = await client.query(`
         UPDATE groups.group_invitations SET status=$2, responded_at=CURRENT_TIMESTAMP,

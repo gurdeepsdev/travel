@@ -1,6 +1,6 @@
 import { buildAssetUrl } from '../users/utils/asset-url.util.js';
 import { notificationNavigation } from './notification-navigation.js';
-import {socialNotificationCopy} from './notification-copy.js';
+import {socialNotificationCopy,chatPushCopy} from './notification-copy.js';
 
 // Batch hydration keeps notification pagination constant-query rather than querying per actor.
 export async function hydrateNotifications(client, rows) {
@@ -28,7 +28,9 @@ export async function hydrateNotifications(client, rows) {
   const byComment=new Map(comments.map(c=>[c.id,c]));
   return rows.map(row=>{
     const actor=users.get(row.actor_id)??null;
-    return {...row,actor,...socialNotificationCopy({...row,actor}),
-      navigation:notificationNavigation(row,users.get(row.target.id),byConversation.get(row.target.id),byComment.get(row.target.id))};
+    const navigation=notificationNavigation(row,users.get(row.target.id),byConversation.get(row.target.id),byComment.get(row.target.id));
+    const copy=['DIRECT_MESSAGE_RECEIVED','GROUP_MESSAGE_RECEIVED'].includes(row.type)
+      ?chatPushCopy({...row,actor,navigation}):socialNotificationCopy({...row,actor});
+    return {...row,actor,...copy,navigation};
   });
 }

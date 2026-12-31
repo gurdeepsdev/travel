@@ -34,6 +34,46 @@ tags:
   - name: Itinerary Groups
   - name: Visited City Itineraries
 paths:
+  /chat/conversations/{conversationId}/presence:
+    put:
+      tags: [Chat]
+      summary: Heartbeat or leave the currently viewed conversation
+      description: >
+        Requires existing conversation access and an accepted conversation plus the current user's valid session.
+        Send active=true only while this conversation is visibly foregrounded; renew every 15 seconds.
+        Presence expires after 45 seconds. Send active=false on leaving or backgrounding.
+        Active presence suppresses new conversation notification inbox alerts and queued chat pushes across the user's sessions,
+        but does not suppress chat.updated, message delivery, replay or read updates.
+        Continue using the existing conversation read API. No arbitrary user/session ID is accepted.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: conversationId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [active]
+              properties:
+                active: { type: boolean }
+            example: { active: true }
+      responses:
+        '200':
+          description: Presence updated; active true returns expiresInSeconds 45, false returns 0.
+          content:
+            application/json:
+              example:
+                success: true
+                message: Conversation presence updated.
+                data: { active: true, expiresInSeconds: 45 }
+        '400': { description: Invalid UUID, nonboolean active, or unknown fields. }
+        '401': { description: Authentication required or session expired. }
+        '404': { description: Conversation unavailable, unaccepted, or not authorized for this session. }
   /auth/google:
     post:
       tags: [Authentication]
@@ -1903,7 +1943,7 @@ paths:
     post:
       tags: ["Communities"]
       summary: "Invite a user (active admins only)"
-      description: "Returns an existing pending invitation or creates one. Recipient is not joined until explicit acceptance. Banned, blocked, inactive and existing members cannot be invited. New invitations atomically create one COMMUNITY_INVITATION_RECEIVED notification for the recipient, category GROUPS, with COMMUNITY target, inviting actor details, /community/{communityId} deep link and COMMUNITY_INVITATIONS navigation containing communityId and invitationId. Existing pending retries and invitation decisions do not send duplicates. GROUPS preferences and the existing generic push flag apply. Email is not sent; responses and joining rules stay unchanged."
+      description: "Returns an existing pending invitation or creates one. Recipient is not joined until explicit acceptance. Banned, blocked, inactive and existing members cannot be invited. New invitations atomically create one COMMUNITY_INVITATION_RECEIVED notification for the recipient, category GROUPS, with COMMUNITY target and COMMUNITY_INVITATIONS navigation containing communityId and invitationId. Deep link is /community/{communityId}/invitations/{invitationId}. Acceptance emits one COMMUNITY_MEMBER_JOINED notification to the inviter, targeting the community, not the actor profile. Pending retries and repeated decisions are idempotent. GROUPS preferences apply. Email is not sent; joining permissions stay unchanged."
       operationId: "inviteCommunityUser"
       security: [{"bearerAuth":[]}]
       parameters: [{"name":"communityId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}]
@@ -10509,6 +10549,14 @@ components:
         EXPENSE_SETTLEMENT_CREATED/CONFIRMED/REJECTED/CANCELLED. Actor-aware copy
         and navigation are returned without changing the notification envelope.
         Financial events navigate to the authorized itinerary expense context.
+        GROUP_MEMBER_JOINED and COMMUNITY_MEMBER_JOINED use joined-successfully copy.
+        COMMUNITY_JOIN_REQUEST_RECEIVED targets COMMUNITY_JOIN_REQUESTS with communityId/requestId.
+        DIRECT_MESSAGE_RECEIVED and GROUP_MESSAGE_RECEIVED are persisted in the inbox for human messages;
+        SYSTEM join notices do not generate new-message alerts. All conversation messages navigate
+        to CHAT using conversationId, with optional groupId/communityId. PLACE_PHOTO_VERIFIED and
+        PLACE_PHOTO_REJECTED now support both inbox and push and navigate to VISIT_VERIFICATION.
+        Repeated comments by an actor on the same post/thread have a five-minute recipient-scoped
+        cooldown; comment deletion does not reset it. Message state updates remain independent of preferences.
       type: object
       required: [id, type, category, priority, actorId, actor, deepLink, navigation, title, body, target, readAt, createdAt]
       properties:
@@ -10538,11 +10586,11 @@ components:
           required: [deepLink, screen, params]
           properties:
             deepLink: { type: string, format: uri, nullable: true }
-            screen: { type: string, enum: [USER_PROFILE, POST, ITINERARY, COMMUNITY, GROUP, GROUP_INVITATIONS, COMMUNITY_INVITATIONS, CHAT, NOTIFICATIONS] }
+            screen: { type: string, enum: [USER_PROFILE, POST, ITINERARY, COMMUNITY, GROUP, GROUP_INVITATIONS, COMMUNITY_INVITATIONS, COMMUNITY_JOIN_REQUESTS, VISIT_VERIFICATION, CHAT, NOTIFICATIONS] }
             params:
               type: object
               additionalProperties: { type: string }
-              description: Stable resource identifiers; invitations include groupId/communityId and invitationId. Comments open their post using postId/commentId and optional parentCommentId. Recheck access/state before actions. NOTIFICATIONS is the safe fallback.
+              description: Stable resource identifiers; invitations include groupId/communityId and invitationId. Community join requests include communityId/requestId. Chat includes conversationId and optional groupId/communityId. Verification includes placeId/verificationId. Comments open their post using postId/commentId and optional parentCommentId. Never route using actorId unless the navigation screen is USER_PROFILE. Recheck access/state before actions. NOTIFICATIONS is the safe fallback.
         title: { type: string, maxLength: 120 }
         body: { type: string, maxLength: 500, description: 'Typed actor/action copy: reacted, commented or replied as appropriate. Name falls back to username then Someone; no raw comment/chat excerpts in pushes.' }
         target:

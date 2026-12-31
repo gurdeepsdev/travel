@@ -1,5 +1,7 @@
 # Notifications — step 1
 
+Current chat, membership, comment cooldown, verification and preference changes: [notification lifecycle](NOTIFICATION_LIFECYCLE.md). Migration 110 and the frontend presence/navigation integration are required for that version.
+
 Migrations: `093_notification_foundation.sql` (foundation), then `094_notification_push_delivery.sql` (generic FCM dispatch), before starting the updated backend. Generic push is disabled by default.
 
 All public endpoints require the existing Bearer access token:

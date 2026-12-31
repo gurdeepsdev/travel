@@ -3,6 +3,7 @@ import logger from '../core/logger/logger.js';
 import { emitUserEvent } from './realtime-server.js';
 import { mapNotification } from '../modules/notifications/notification.repository.js';
 import { hydrateNotifications } from '../modules/notifications/notification-presentation.js';
+import {notificationDeliveryAllowed} from '../modules/notifications/notification-delivery-access.js';
 let timer,busy=false;
 
 export async function processNotificationOutbox(emit=emitUserEvent) {
@@ -18,8 +19,10 @@ export async function processNotificationOutbox(emit=emitUserEvent) {
           if(row.status==='ACTIVE') {
             const payload={eventId:String(row.id),...row.payload};
             if(row.event_type==='notification.created') {
-              const {rows:[notification]}=await client.query('SELECT * FROM notification.notifications WHERE id=$1 AND user_id=$2 AND in_app',[row.notification_id,row.user_id]);
-              if(notification)await emit(row.user_id,row.event_type,{...payload,notification:mapNotification((await hydrateNotifications(client,[notification]))[0])});
+              const {rows:[notification]}=await client.query(`SELECT n.* FROM notification.notifications n
+                LEFT JOIN notification.preferences p ON p.user_id=n.user_id AND p.category=n.category
+                WHERE n.id=$1 AND n.user_id=$2 AND n.in_app AND COALESCE(p.in_app,true)`,[row.notification_id,row.user_id]);
+              if(notification&&await notificationDeliveryAllowed(client,notification))await emit(row.user_id,row.event_type,{...payload,notification:mapNotification((await hydrateNotifications(client,[notification]))[0])});
             } else await emit(row.user_id,row.event_type,payload);
           }
           await client.query('UPDATE notification.event_outbox SET completed_at=clock_timestamp(),attempts=attempts+1 WHERE id=$1',[row.id]);
@@ -32,6 +35,11 @@ export async function processNotificationOutbox(emit=emitUserEvent) {
       }
       await client.query(`DELETE FROM notification.event_outbox WHERE id IN
         (SELECT id FROM notification.event_outbox WHERE completed_at<clock_timestamp()-INTERVAL '7 days' LIMIT 500)`);
+      await client.query(`DELETE FROM chat.notification_presence WHERE (session_id,conversation_id) IN
+        (SELECT session_id,conversation_id FROM chat.notification_presence WHERE expires_at<clock_timestamp()-INTERVAL '1 day' LIMIT 500)`);
+      await client.query(`DELETE FROM notification.comment_alert_windows WHERE (user_id,actor_id,post_id,thread_id) IN
+        (SELECT user_id,actor_id,post_id,thread_id FROM notification.comment_alert_windows
+          WHERE expires_at<clock_timestamp()-INTERVAL '7 days' LIMIT 500)`);
     });
   } catch(error) {
     logger.error({code:error.code??'NOTIFICATION_OUTBOX_FAILED'},'Notification outbox processing failed.');

@@ -1,5 +1,6 @@
 import { pushEnabled } from './notification-fcm.service.js';
 import { hydrateNotifications } from './notification-presentation.js';
+import {notificationDeliveryAllowed} from './notification-delivery-access.js';
 
 export async function enqueueNotificationPush(client,notification) {
   // Chat has its own established FCM path; do not send duplicate chat pushes.
@@ -53,5 +54,6 @@ export async function eligibleNotificationPush(client,row) {
         WHERE c.user_low_id=LEAST(p.user_id,n.user_id) AND c.user_high_id=GREATEST(p.user_id,n.user_id)))))
     AND NOT EXISTS(SELECT 1 FROM users.blocked_users b WHERE
       (b.user_id=n.user_id AND b.blocked_user_id=n.actor_id) OR (b.user_id=n.actor_id AND b.blocked_user_id=n.user_id))`,[row.id,row.lease_token]);
+  if(rows[0]&&!await notificationDeliveryAllowed(client,rows[0]))return undefined;
   return (await hydrateNotifications(client,rows))[0];
 }

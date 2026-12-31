@@ -4,6 +4,7 @@ import { decodeCursor, encodeCursor } from '../../shared/utils/cursor.js';
 import { buildCommunityShareUrl } from './community-share-url.util.js';
 import { publishCommunityNotice } from './community-chat-notices.service.js';
 import Notifications from '../notifications/notification.repository.js';
+import {notifyAction} from '../notifications/action-notifications.js';
 import { buildAssetUrl } from '../users/utils/asset-url.util.js';
 
 const fail = (code, message, statusCode = 404) => { throw new AppError({ code: `COMMUNITY.${code}`, message, statusCode }); };
@@ -50,6 +51,7 @@ async function activate(client, id, userId, actorId = userId) {
   await recount(client, id);
   if (!alreadyActive) await publishCommunityNotice(client, { communityId: id, actorId, memberId: userId, type: 'MEMBER_JOINED' });
   await client.query("UPDATE community.community_member_request SET status='CANCELLED',updated_at=CURRENT_TIMESTAMP WHERE community_id=$1 AND target_user_id=$2 AND request_type='INVITE' AND status='PENDING'", [id,userId]);
+  return !alreadyActive;
 }
 async function blocked(client, first, second) {
   return !!await one(client, `SELECT 1 FROM users.blocked_users
@@ -190,7 +192,10 @@ class CommunityRepository {
           fail('INVITATION_UNAVAILABLE','Community invitation is no longer available.',409);
       }
       if (status === 'ACCEPTED') {
-        await activate(client,id,userId);
+        const joined=await activate(client,id,userId);
+        if(joined)await notifyAction(client,{userId:row.request_by,actorId:userId,
+          eventKey:`community-invitation:${row.id}:joined`,type:'COMMUNITY_MEMBER_JOINED',
+          title:'Joined successfully',body:'A member joined your community successfully.',target:{type:'COMMUNITY',id}});
         await client.query("UPDATE community.community_member_request SET status='CANCELLED',updated_at=CURRENT_TIMESTAMP WHERE community_id=$1 AND request_by=$2 AND request_type='JOIN' AND status='PENDING'",[id,userId]);
       }
       const updated = await one(client, `UPDATE community.community_member_request
@@ -303,7 +308,14 @@ class CommunityRepository {
       const existing = await one(client, "SELECT * FROM community.community_member_request WHERE community_id=$1 AND request_by=$2 AND request_type='JOIN' AND status='PENDING'", [id, userId]);
       const row = existing ?? await one(client, `INSERT INTO community.community_member_request(community_id,request_type,request_by,target_user_id,status,reviewed_by)
         VALUES($1,'JOIN',$2,$3,'PENDING',NULL) RETURNING *`, [id, userId, admin.user_id]);
-      if (!existing) await event(client, id);
+      if (!existing) {
+        await event(client, id);
+        const {rows:admins}=await client.query(`SELECT DISTINCT user_id FROM community.community_members
+          WHERE community_id=$1 AND upper(status)='ACTIVE' AND upper(role)='ADMIN' ORDER BY user_id`,[id]);
+        for(const recipient of admins)await notifyAction(client,{userId:recipient.user_id,actorId:userId,
+          eventKey:`community-join-request:${row.id}:received`,type:'COMMUNITY_JOIN_REQUEST_RECEIVED',
+          title:'Community join request',body:'A user requested to join your community.',target:{type:'COMMUNITY',id}});
+      }
       return { communityId: id, status: 'PENDING', requestId: row.id, updated: !existing };
     });
   }

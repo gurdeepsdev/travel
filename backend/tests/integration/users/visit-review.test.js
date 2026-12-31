@@ -9,6 +9,8 @@ import {randomUUID,generateKeyPairSync} from 'node:crypto';
 import jwt from 'jsonwebtoken';
 let directory,pool,admin,user,city,icon,evidence,submission,place;
 let failAudit=false,failDashboardAudit=false,failOutbox=false;
+const notificationCreate=jest.fn().mockResolvedValue({created:true});
+jest.unstable_mockModule('../../../src/modules/notifications/notification.repository.js',()=>({default:{createInTransaction:notificationCreate}}));
 const db={query:(...args)=>pool.query(...args),transaction:async fn=>{
   const c=await pool.connect();try{await c.query('BEGIN');const result=await fn({query:(sql,args)=>{if(failAudit&&sql.includes('INSERT INTO users.visit_verification_reviews'))throw Error('audit failed');if(failDashboardAudit&&sql.includes('SET dashboard_issuer'))throw Error('dashboard audit failed');if(failOutbox&&sql.includes('INSERT INTO users.visit_verification_event_outbox'))throw Error('outbox failed');return c.query(sql,args);}});await c.query('COMMIT');return result;}catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}
 }};
@@ -67,7 +69,7 @@ async function profileCollections(){
   },30000);
   afterAll(async()=>{delete process.env.VISIT_REVIEW_ADMIN_USER_IDS;await pool?.end();if(directory){try{execFileSync('pg_ctl',['-D',`${directory}/data`,'-m','fast','-w','stop'],{stdio:'pipe'});}finally{rmSync(directory,{recursive:true,force:true});}}});
   beforeEach(async()=>{
-    failAudit=false;failDashboardAudit=false;failOutbox=false;media.mockClear();await pool.query('TRUNCATE users.visit_verification_reviews,users.visited_places,users.collection,users.profiles,poi.places,poi.cities,poi.countries,media.assets,auth.users CASCADE');
+    failAudit=false;failDashboardAudit=false;failOutbox=false;notificationCreate.mockClear();notificationCreate.mockResolvedValue({created:true});media.mockClear();await pool.query('TRUNCATE users.visit_verification_reviews,users.visited_places,users.collection,users.profiles,poi.places,poi.cities,poi.countries,media.assets,auth.users CASCADE');
     [admin,user,city,icon,evidence,submission,place]=Array.from({length:7},randomUUID);
     process.env.VISIT_REVIEW_ADMIN_USER_IDS=admin;
     await pool.query('INSERT INTO auth.users(id) VALUES($1),($2)',[admin,user]);
@@ -350,6 +352,22 @@ async function profileCollections(){
     process.env.VISIT_REVIEW_ADMIN_USER_IDS=`${admin},${user}`;
     expect((await api('post',`/PLACE/${id}/review`,review(),user)).status).toBe(403);
     expect((await api('post',`/PLACE/${id}/review`,review('VERIFIED',{evidenceAssetId:randomUUID()}))).status).toBe(409);
+    expect((await pool.query('SELECT * FROM users.visit_verification_event_outbox')).rows).toHaveLength(0);
+  });
+  test.each(['VERIFIED','REJECTED'])('PLACE %s creates one preference-aware verification notification without reviewer identity',async decision=>{
+    const id=await addPlace(),input=review(decision,decision==='REJECTED'?{reason:'Wrong place'}:{});
+    await api('post',`/PLACE/${id}/review`,input);await api('post',`/PLACE/${id}/review`,input);
+    expect(notificationCreate).toHaveBeenCalledTimes(1);
+    expect(notificationCreate).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({
+      userId:user,actorId:null,type:decision==='VERIFIED'?'PLACE_PHOTO_VERIFIED':'PLACE_PHOTO_REJECTED',target:{type:'PLACE',id:place},
+      eventKey:expect.stringContaining(`visit-review:${id}:`),
+    }));
+  });
+  test('verification notification failure rolls back review, badge and realtime queue',async()=>{
+    const id=await addPlace();notificationCreate.mockRejectedValueOnce(Error('notification unavailable'));
+    expect((await api('post',`/PLACE/${id}/review`,review())).status).toBe(500);
+    expect((await repo.detail('PLACE',id)).status).toBe('PENDING');
+    expect((await pool.query('SELECT * FROM users.visit_verification_reviews')).rows).toHaveLength(0);
     expect((await pool.query('SELECT * FROM users.visit_verification_event_outbox')).rows).toHaveLength(0);
   });
 });

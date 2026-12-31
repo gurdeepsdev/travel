@@ -2,6 +2,7 @@ import { Router } from "express";
 import Inbox from "./chat-inbox.service.js";
 import Push from "./chat-push.service.js";
 import Events from "./chat-events.service.js";
+import {registerNotificationPresenceRoutes} from './chat-notification-presence.routes.js';
 import { requestMessageSchema, replaySchema } from "./chat.validation.js";
 import {
   pushDeviceSchema,
@@ -41,6 +42,7 @@ import {
 
 const router = Router();
 router.use(Auth.authenticate);
+registerNotificationPresenceRoutes(router);
 registerMessageReactionRoutes(router);
 registerChatMediaRoutes(router);
 const handle = (action, message) => async (req, res, next) => {

@@ -1,4 +1,5 @@
 import Database from '../../../database/database-manager.js';
+import Notifications from '../../notifications/notification.repository.js';
 import AppError from '../../../core/errors/app-error.js';
 const failure=(code,message,statusCode=409)=>new AppError({code:`VISIT_REVIEW.${code}`,message,statusCode});
 const submissions=`WITH submissions AS (
@@ -72,6 +73,13 @@ class VisitReviewRepository {
         review_details=review_details||jsonb_build_object('review',$2::jsonb),updated_at=CURRENT_TIMESTAMP WHERE id=$1`,[id,JSON.stringify(review)]);
       if(targetType==='PLACE')await client.query(`INSERT INTO users.visit_verification_event_outbox(review_id,user_id)
         VALUES($1,$2) ON CONFLICT(review_id) DO NOTHING`,[audit.id,row.user_id]);
+      if(targetType==='PLACE')await Notifications.createInTransaction(client,{
+        userId:row.user_id,actorId:null,eventKey:`visit-review:${id}:${audit.id}`,
+        type:input.decision==='VERIFIED'?'PLACE_PHOTO_VERIFIED':'PLACE_PHOTO_REJECTED',
+        title:input.decision==='VERIFIED'?'Place verified':'Place verification rejected',
+        body:input.decision==='VERIFIED'?'Your place verification was approved.':'Your place verification was rejected. Open the app for details.',
+        target:{type:'PLACE',id:row.place_id},
+      });
       return {updated:true,decision:input.decision,reviewId:audit.id};
     });
   }
