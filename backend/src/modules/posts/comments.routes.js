@@ -14,9 +14,12 @@ import {
 
 import {
   deleteCommentSchema,
+  getCommentSchema,
 } from "./validations/post-comments.validation.js";
 
 const router = Router();
+
+router.get('/:commentId',AuthMiddleware.authenticate,validate(getCommentSchema),PostCommentsController.getComment);
 
 // Delete a comment as its author or post owner.
 router.delete(
@@ -26,7 +29,7 @@ router.delete(
   PostCommentsController.deleteComment,
 );
 
-// List comment likers as the post owner.
+// List comment likers as the comment author or post owner.
 router.get(
   "/:commentId/likes",
   AuthMiddleware.authenticate,

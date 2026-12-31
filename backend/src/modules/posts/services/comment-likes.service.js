@@ -17,8 +17,8 @@ class CommentLikesService {
     /**
  * Lists users who liked a comment.
  *
- * This endpoint is restricted to the owner of the
- * post containing the comment.
+ * Only the comment author or containing post owner may list likers,
+ * subject to the existing post visibility and bidirectional block rules.
  */
 async getCommentLikes({
   commentId,

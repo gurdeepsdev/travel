@@ -110,6 +110,11 @@ const createPostCommentSchema = z.object({
     .strict(),
 });
 
+const getCommentSchema=z.object({
+  params:z.object({commentId:z.string().uuid('Comment ID must be a valid UUID.')}).strict(),
+  query:z.object({}).strict(),body:z.object({}).strict().optional(),
+});
+
 const deleteCommentSchema = z.object({
   params: z
     .object({
@@ -139,5 +144,6 @@ export {
   createPostCommentSchema,
   deleteCommentSchema,
   getPostCommentsSchema,
+  getCommentSchema,
   
 };
