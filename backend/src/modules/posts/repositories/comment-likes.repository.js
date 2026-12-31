@@ -1,5 +1,6 @@
 import Database from "../../../database/database-manager.js";
 import {notifyCommentLike} from './social-action-notifications.js';
+import {commentReadAccessSQL} from './comment-read.repository.js';
 
 class CommentLikesRepository {
   /**
@@ -52,7 +53,7 @@ class CommentLikesRepository {
 
   /**
  * Returns comment-like list context only when
- * the viewer owns the post containing the comment.
+ * the viewer authored the comment or owns its accessible post.
  */
 async findOwnerListContext({
   commentId,
@@ -77,7 +78,8 @@ async findOwnerListContext({
       AND post.deleted_at IS NULL
 
     WHERE comment.id = $1::uuid
-      AND post.user_id = $2::uuid
+      AND (post.user_id = $2::uuid OR comment.user_id = $2::uuid)
+      AND ${commentReadAccessSQL}
 
     LIMIT 1
   `;
@@ -195,6 +197,12 @@ async listByComment({
 
     WHERE comment_like.comment_id =
         $1::uuid
+
+      AND EXISTS(SELECT 1 FROM explore.comments comment
+        JOIN explore.posts post ON post.id=comment.post_id
+        WHERE comment.id=comment_like.comment_id
+          AND (post.user_id=$2::uuid OR comment.user_id=$2::uuid)
+          AND ${commentReadAccessSQL})
 
       AND (
         comment_like.user_id =

@@ -4,6 +4,7 @@ import HttpStatus from "../../../shared/constants/http-status.js";
 
 import PostCommentsMapper from "../mappers/post-comments.mapper.js";
 import PostCommentsRepository from "../repositories/post-comments.repository.js";
+import CommentReadRepository from '../repositories/comment-read.repository.js';
 import {
   decodeCursor,
   encodeCursor,
@@ -11,6 +12,12 @@ import {
 import PostAccessService from "./post-access.service.js";
 
 class PostCommentsService {
+
+  async getComment({commentId,userId}){
+    const row=await CommentReadRepository.findVisibleById({commentId,viewerUserId:userId});
+    if(!row){throw this.createNotFoundError();}
+    return {comment:{...PostCommentsMapper.toListComment(row),canViewLikes:row.can_view_likes===true}};
+  }
 
   async getPostComments({
     postId,

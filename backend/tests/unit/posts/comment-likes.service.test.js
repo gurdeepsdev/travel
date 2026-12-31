@@ -289,7 +289,7 @@ describe("getCommentLikes", () => {
   );
 
   test(
-    "hides the liker list from a non-owner",
+    "hides the liker list when the viewer is neither authorized author nor post owner",
     async () => {
       repositoryMock
         .findOwnerListContext

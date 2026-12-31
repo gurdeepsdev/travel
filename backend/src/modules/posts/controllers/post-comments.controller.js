@@ -4,6 +4,14 @@ import PostCommentsService from "../services/post-comments.service.js";
 
 class PostCommentsController {
 
+  async getComment(req,res,next){
+    try{
+      const result=await PostCommentsService.getComment({commentId:req.validated.params.commentId,userId:req.user.id});
+      res.set('Cache-Control','private, no-store');
+      return Response.success(res,result,'Comment fetched successfully.');
+    }catch(error){return next(error);}
+  }
+
 
 
     /**

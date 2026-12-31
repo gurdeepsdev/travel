@@ -6421,6 +6421,32 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
   "/comments/{commentId}":
+    get:
+      tags: [Comments]
+      summary: Fetch one visible comment or reply by ID
+      operationId: getCommentById
+      description: >
+        Authenticated pagination-independent lookup for notification taps. Rechecks containing-post visibility,
+        accepted connections and bidirectional blocks against the post owner and comment author.
+        Returns the existing comment fields plus canViewLikes (true only for its author or post owner).
+        parentCommentId identifies reply context; no hidden parent body is returned.
+        Missing, deleted, blocked or inaccessible targets all return COMMENT.NOT_FOUND (404).
+        Read-only; does not mark notifications read, mutate likes, or change comment counts.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: commentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Comment fetched successfully; Cache-Control private, no-store.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TargetedCommentResponse' }
+        '400': { description: 'Invalid comment ID, extra query fields or nonempty request body.' }
+        '401': { description: App authentication required. }
+        '404': { description: 'Comment missing, deleted, blocked or inaccessible; code COMMENT.NOT_FOUND.' }
     delete:
       tags:
         - Comments
@@ -6453,8 +6479,10 @@ paths:
         - Comment Likes
       summary: List users who liked a comment
       description: >
-        Returns a cursor-paginated list of users who liked the comment. Only the
-        owner of the containing post may access it.
+        Returns a cursor-paginated list of users who liked the comment. The comment
+        author or containing post owner may access it, subject to existing post visibility,
+        accepted-connection and bidirectional block checks. Other viewers receive 404.
+        Canonical likeCount can exceed the visible users count because blocked likers are filtered.
       operationId: getCommentLikes
       security:
         - bearerAuth: []
@@ -8463,6 +8491,49 @@ components:
             requestId: 1e573acd-0633-4c84-b478-634055f390bb
             timestamp: 2026-08-17T05:33:44.704Z
   schemas:
+    TargetedCommentResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        message: { type: string }
+        requestId: { type: string, format: uuid, nullable: true }
+        timestamp: { type: string, format: date-time }
+        data:
+          type: object
+          required: [comment]
+          properties:
+            comment:
+              type: object
+              required: [id, postId, comment, parentCommentId, isReply, likeCount, replyCount, viewerHasLiked, viewerIsAuthor, canViewLikes, author, createdAt, updatedAt]
+              properties:
+                id: { type: string, format: uuid }
+                postId: { type: string, format: uuid }
+                comment: { type: string }
+                parentCommentId: { type: string, format: uuid, nullable: true }
+                isReply: { type: boolean }
+                likeCount: { type: integer, minimum: 0 }
+                replyCount: { type: integer, minimum: 0 }
+                viewerHasLiked: { type: boolean }
+                viewerIsAuthor: { type: boolean }
+                canViewLikes: { type: boolean, description: Show liked-list action for comment author or post owner; list API revalidates access. }
+                createdAt: { type: string, format: date-time }
+                updatedAt: { type: string, format: date-time }
+                author:
+                  type: object
+                  required: [id]
+                  properties:
+                    id: { type: string, format: uuid }
+                    username: { type: string, nullable: true }
+                    displayName: { type: string, nullable: true }
+                    isVerified: { type: boolean }
+                    profilePhoto: { type: object, nullable: true }
+                    relationship:
+                      type: object
+                      properties:
+                        status: { type: string }
+                        connectionId: { type: string, format: uuid, nullable: true }
+                        requestId: { type: string, format: uuid, nullable: true }
     LinguaScoreShare:
       type: object
       required:
