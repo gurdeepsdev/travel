@@ -104,6 +104,8 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
     const beforeMigration=await snapshot();
     await pool.query(readFileSync(new URL('../../../src/database/migrations/094_notification_push_delivery.sql',import.meta.url),'utf8'));
     migrationPreserved=beforeMigration===await snapshot();
+    const lifecycleMigration=readFileSync(new URL('../../../src/database/migrations/110_notification_lifecycle.sql',import.meta.url),'utf8');
+    await pool.query(lifecycleMigration);await pool.query(lifecycleMigration);
   },30000);
   afterAll(async()=>{await pool?.end();if(directory){try{execFileSync('pg_ctl',['-D',`${directory}/data`,'-m','fast','-w','stop'],{stdio:'pipe'});}finally{rmSync(directory,{recursive:true,force:true});}}});
   beforeEach(async()=>{
@@ -146,7 +148,7 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
       await pool.query(`INSERT INTO chat.conversations(id,${field}) VALUES($1,$2)`,[conversation,targetId]);
       const {notification}=await create(input({type:'GROUP_MESSAGE_RECEIVED',target:{type:'CONVERSATION',id:conversation}}));
       expect(notification.target).toEqual({type:'CONVERSATION',id:conversation});
-      expect(notification.deepLink).toBe(`https://artictern.com/${field==='group_id'?'group':'community'}/${targetId}`);
+      expect(notification.deepLink).toBe(`https://artictern.com/chat/${conversation}`);
       expect(notification.navigation.params.conversationId).toBe(conversation);
     }
   });
@@ -417,8 +419,8 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
     await repository.updatePreferences(user,[{category:'EXPLORE',inApp:true,push:true}]);
     expect((await create(value)).created).toBe(false);
     await create(input({type:'PLACE_PHOTO_VERIFIED'}));
-    expect((await repository.list(user,{limit:20})).notifications).toEqual([]);
-    expect((await pool.query("SELECT in_app,push FROM notification.notifications WHERE type='PLACE_PHOTO_VERIFIED'")).rows[0]).toEqual({in_app:false,push:true});
+    expect((await repository.list(user,{limit:20})).notifications).toHaveLength(1);
+    expect((await pool.query("SELECT in_app,push FROM notification.notifications WHERE type='PLACE_PHOTO_VERIFIED'")).rows[0]).toEqual({in_app:true,push:true});
     await expect(create(input({type:'CUSTOM_DOCUMENT_REMINDER'}))).rejects.toMatchObject({statusCode:409});
     await expect(create(input({type:'APP_UPDATE_REQUIRED'}))).rejects.toMatchObject({statusCode:409});
   });
@@ -706,5 +708,24 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
     await repository.read(user,original.id);await postReactions.deleteReaction({postId:post,userId:actor});await react(post);
     const list=(await repository.list(user,{limit:20})).notifications;expect(list).toHaveLength(1);
     expect(list[0].id).toBe(original.id);expect(list[0].readAt).not.toBeNull();
+  });
+  test('comment delete/recreate and concurrent comments share one bounded window, then a later comment alerts',async()=>{
+    const post=await newPost(),first=await comment(post);
+    await pool.query('DELETE FROM explore.comments WHERE id=$1',[first.id]);
+    await Promise.all([comment(post),comment(post)]);
+    expect((await pool.query("SELECT * FROM notification.notifications WHERE type='POST_COMMENT_RECEIVED'")).rows).toHaveLength(1);
+    await pool.query("UPDATE notification.comment_alert_windows SET expires_at=clock_timestamp()-INTERVAL '1 second'");
+    await comment(post);
+    expect((await pool.query("SELECT * FROM notification.notifications WHERE type='POST_COMMENT_RECEIVED'")).rows).toHaveLength(2);
+  });
+  test('comment window rolls back with a failed notification and does not suppress retry',async()=>{
+    const post=await newPost();failJournal=true;await expect(comment(post)).rejects.toThrow();
+    expect((await pool.query('SELECT * FROM notification.comment_alert_windows')).rows).toHaveLength(0);
+    failJournal=false;await comment(post);expect((await repository.list(user,{limit:20})).notifications).toHaveLength(1);
+  });
+  test('turning off in-app preferences also suppresses an already queued realtime alert',async()=>{
+    await create();await repository.updatePreferences(user,[{category:'EXPLORE',inApp:false}]);
+    const emit=jest.fn();await processNotificationOutbox(emit);expect(emit).not.toHaveBeenCalled();
+    expect((await pool.query('SELECT completed_at FROM notification.event_outbox')).rows[0].completed_at).not.toBeNull();
   });
 });

@@ -4,6 +4,7 @@ import logger from "../core/logger/logger.js";
 import { emitUserEvent } from "./realtime-server.js";
 import { enqueueChatPush } from "./chat-push.worker.js";
 import { recordUserEventBatch } from "../modules/chat/chat-events.service.js";
+import {createChatInboxNotifications} from '../modules/chat/chat-notifications.service.js';
 
 let timer = null,
   processing = false;
@@ -30,6 +31,7 @@ export async function processChatEvents() {
         );
         const notifications = [];
         for (let start = 0; start < recipients.length; start += 500) {
+          await createChatInboxNotifications(client,event,recipients.slice(start,start+500).map(row=>row.user_id));
           notifications.push(
             ...(await recordUserEventBatch(
               client,

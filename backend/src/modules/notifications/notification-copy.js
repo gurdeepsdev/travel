@@ -21,6 +21,13 @@ const social={
   CONNECTION_REQUEST_ACCEPTED:['Connection accepted',name=>`${name} accepted your connection request.`],
   GROUP_INVITATION_RECEIVED:['Group invitation',name=>`${name} invited you to a group.`],
   COMMUNITY_INVITATION_RECEIVED:['Community invitation',name=>`${name} invited you to a community.`],
+  GROUP_MEMBER_JOINED:['Joined successfully',name=>`${name} joined your group successfully.`],
+  COMMUNITY_MEMBER_JOINED:['Joined successfully',name=>`${name} joined your community successfully.`],
+  COMMUNITY_JOIN_REQUEST_RECEIVED:['Community join request',name=>`${name} requested to join your community.`],
+  DIRECT_MESSAGE_RECEIVED:['New message',name=>`${name} sent you a message.`],
+  GROUP_MESSAGE_RECEIVED:['New message',name=>`${name} sent a message in your conversation.`],
+  PLACE_PHOTO_VERIFIED:['Place verified',()=> 'Your place verification was approved.'],
+  PLACE_PHOTO_REJECTED:['Place verification rejected',()=> 'Your place verification was rejected. Open the app for details.'],
 };
 export function socialNotificationCopy(row){
   const template=social[row.type];if(!template)return null;

@@ -2,12 +2,12 @@ import { listing,notificationInput,preferenceUpdate } from '../../../src/modules
 import { notificationTypes } from '../../../src/modules/notifications/notification.types.js';
 const empty={params:{},query:{}};
 test('registers original and new social/settlement events, retaining disabled types',()=>{
-  expect(Object.keys(notificationTypes)).toHaveLength(35);
+  expect(Object.keys(notificationTypes)).toHaveLength(38);
   expect(notificationTypes.COMMUNITY_INVITATION_RECEIVED).toEqual({category:'GROUPS',priority:'HIGH',channels:['IN_APP','PUSH']});
   expect(notificationTypes.CUSTOM_DOCUMENT_REMINDER.enabled).toBe(false);
   expect(notificationTypes.APP_UPDATE_REQUIRED).toMatchObject({enabled:false,channels:['UI']});
-  expect(notificationTypes.PLACE_PHOTO_VERIFIED.channels).toEqual(['PUSH']);
-  expect(notificationTypes.PLACE_PHOTO_REJECTED.channels).toEqual(['PUSH']);
+  expect(notificationTypes.PLACE_PHOTO_VERIFIED.channels).toEqual(['IN_APP','PUSH']);
+  expect(notificationTypes.PLACE_PHOTO_REJECTED.channels).toEqual(['IN_APP','PUSH']);
 });
 test('list defaults and unread query booleans are explicit',()=>{
   expect(listing.parse(empty).query).toEqual({limit:20,unreadOnly:false});

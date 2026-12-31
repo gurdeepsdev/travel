@@ -5,6 +5,7 @@ const query = jest.fn(),
   log = jest.fn();
 const record = jest.fn();
 const enqueuePush = jest.fn();
+jest.unstable_mockModule('../../../src/modules/chat/chat-notifications.service.js',()=>({createChatInboxNotifications:jest.fn()}));
 jest.unstable_mockModule('../../../src/realtime/chat-push.worker.js',()=>({enqueueChatPush:enqueuePush}));
 let journalCommitted = false;
 jest.unstable_mockModule(

@@ -2,7 +2,7 @@
 
 Event: `visit.verification.updated`, on the existing authenticated Socket.IO default namespace (`/socket.io`). No new subscribe action or client-selected user room. Supply the existing app access token as `auth.token`. Events go only to the submission owner's `user:<userId>` room, including their connected sessions.
 
-Manual PLACE approve/reject decisions through either existing admin route or dashboard bridge enqueue one event in the same transaction as the review audit and state changes. Existing authorization, self-review prohibition, evidence concurrency checks, review response and badge rules remain unchanged. No CITY, automatic-camera, push or in-app notification event is added.
+Manual PLACE approve/reject decisions through either existing admin route or dashboard bridge enqueue one event in the same transaction as the review audit and state changes. Existing authorization, self-review prohibition, evidence concurrency checks, review response and badge rules remain unchanged. The notification lifecycle update additionally creates a preference-aware inbox/push verification notification in that transaction; see [notification lifecycle](../../notifications/NOTIFICATION_LIFECYCLE.md). No CITY or automatic-camera behavior is changed. This socket refresh remains independent of notification preferences.
 
 ```json
 {

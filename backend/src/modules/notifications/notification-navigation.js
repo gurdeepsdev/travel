@@ -27,6 +27,12 @@ export function notificationNavigation(row, targetUser = null, conversation = nu
       screen = 'COMMUNITY_INVITATIONS';
       const invitationId = /^community-invitation:([0-9a-f-]{36}):received$/i.exec(row.event_key ?? '')?.[1];
       if (invitationId) params.invitationId = invitationId;
+      deepLink = `${link('community',id)}/invitations${invitationId?`/${encodeURIComponent(invitationId)}`:''}`;
+    } else if(row.type==='COMMUNITY_JOIN_REQUEST_RECEIVED') {
+      screen='COMMUNITY_JOIN_REQUESTS';
+      const requestId=/^community-join-request:([0-9a-f-]{36}):received$/i.exec(row.event_key??'')?.[1];
+      if(requestId)params.requestId=requestId;
+      deepLink=`${link('community',id)}/requests${requestId?`/${encodeURIComponent(requestId)}`:''}`;
     }
   } else if (type === 'GROUP') {
     params.groupId = id; screen = 'GROUP'; deepLink = link('group', id);
@@ -38,10 +44,15 @@ export function notificationNavigation(row, targetUser = null, conversation = nu
   } else if (type === 'CONVERSATION') {
     params.conversationId = id;
     if (conversation?.group_id) {
-      params.groupId = conversation.group_id; screen = 'GROUP'; deepLink = link('group', conversation.group_id);
+      params.groupId = conversation.group_id; screen = 'CHAT'; deepLink = link('chat', id);
     } else if (conversation?.community_id) {
-      params.communityId = conversation.community_id; screen = 'COMMUNITY'; deepLink = link('community', conversation.community_id);
+      params.communityId = conversation.community_id; screen = 'CHAT'; deepLink = link('chat', id);
     } else { screen = 'CHAT'; deepLink = link('chat', id); }
+  } else if(type==='PLACE'&&['PLACE_PHOTO_VERIFIED','PLACE_PHOTO_REJECTED'].includes(row.type)) {
+    params.placeId=id;screen='VISIT_VERIFICATION';
+    const verificationId=/^visit-review:([0-9a-f-]{36}):/.exec(row.event_key??'')?.[1];
+    if(verificationId)params.verificationId=verificationId;
+    deepLink=link('visit-verification',verificationId??id);
   } else {
     const key = {COMMENT:'commentId',EXPENSE:'expenseId',PLACE:'placeId',DOCUMENT:'documentId',SUPPORT:'supportId'}[type];
     if (key) params[key] = id;

@@ -68,8 +68,13 @@ export async function enqueueChatPush(client, event) {
     `INSERT INTO chat.push_outbox(event_id,conversation_id,message_id,device_id)
     SELECT $1,$2,$3,d.id FROM chat.push_devices d JOIN chat.chat_messages m ON m.id=$3
     JOIN auth.users u ON u.id=d.user_id AND u.status='ACTIVE'
-    JOIN auth.sessions a ON a.id=d.session_id AND a.expires_at>CURRENT_TIMESTAMP
-    WHERE d.enabled AND d.user_id<>m.sent_by AND EXISTS(SELECT 1 FROM chat.accessible_conversations(d.user_id) c WHERE c.id=$2 AND c.request_status='ACCEPTED')
+    JOIN auth.sessions a ON a.id=d.session_id AND a.user_id=d.user_id AND a.expires_at>CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+    WHERE d.enabled AND d.user_id<>m.sent_by AND m.message_type<>'SYSTEM' AND m.deleted_at IS NULL
+    AND COALESCE((SELECT pref.push FROM notification.preferences pref WHERE pref.user_id=d.user_id AND pref.category='CHAT'),true)
+    AND NOT EXISTS(SELECT 1 FROM chat.notification_presence p JOIN auth.sessions s ON s.id=p.session_id AND s.user_id=p.user_id
+      WHERE p.user_id=d.user_id AND p.conversation_id=$2 AND p.expires_at>clock_timestamp()
+      AND s.expires_at>CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+    AND EXISTS(SELECT 1 FROM chat.accessible_conversations(d.user_id) c WHERE c.id=$2 AND c.request_status='ACCEPTED')
     AND NOT EXISTS(SELECT 1 FROM chat.conversation_settings s WHERE s.conversation_id=$2 AND s.user_id=d.user_id AND (s.is_muted OR s.is_archived))
     ON CONFLICT(event_id,device_id) DO NOTHING`,
     [event.id, event.conversation_id, event.message_id],
@@ -90,7 +95,12 @@ export async function processChatPush(send = sendChatPush) {
         const { rows: eligible } = await client.query(
           `SELECT m.sent_by AS actor_id FROM chat.push_devices d JOIN auth.sessions a ON a.id=d.session_id
           JOIN auth.users u ON u.id=d.user_id JOIN chat.chat_messages m ON m.id=$2
-          WHERE d.id=$1 AND d.enabled AND u.status='ACTIVE' AND a.expires_at>CURRENT_TIMESTAMP AND m.deleted_at IS NULL
+          WHERE d.id=$1 AND d.enabled AND u.status='ACTIVE' AND a.user_id=d.user_id AND a.expires_at>CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+          AND m.deleted_at IS NULL AND m.message_type<>'SYSTEM'
+          AND COALESCE((SELECT pref.push FROM notification.preferences pref WHERE pref.user_id=d.user_id AND pref.category='CHAT'),true)
+          AND NOT EXISTS(SELECT 1 FROM chat.notification_presence p JOIN auth.sessions s ON s.id=p.session_id AND s.user_id=p.user_id
+            WHERE p.user_id=d.user_id AND p.conversation_id=$3 AND p.expires_at>clock_timestamp()
+            AND s.expires_at>CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
           AND EXISTS(SELECT 1 FROM chat.accessible_conversations(d.user_id) c WHERE c.id=$3 AND c.request_status='ACCEPTED')
           AND NOT EXISTS(SELECT 1 FROM chat.hidden_messages h WHERE h.message_id=m.id AND h.user_id=d.user_id)
           AND NOT EXISTS(SELECT 1 FROM chat.message_receipts r WHERE r.message_id=m.id AND r.user_id=d.user_id AND r.read_at IS NOT NULL)

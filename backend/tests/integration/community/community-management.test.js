@@ -20,6 +20,11 @@ const {default:communities}=await import("../../../src/modules/community/communi
 const {default:chat}=await import("../../../src/modules/chat/chat.repository.js");
 const {default:messages}=await import("../../../src/modules/chat/chat-messages.service.js");
 const {default:inbox}=await import("../../../src/modules/chat/chat-inbox.service.js");
+const {createChatInboxNotifications,setNotificationPresence}=await import('../../../src/modules/chat/chat-notifications.service.js');
+const {enqueueChatPush,processChatPush}=await import('../../../src/realtime/chat-push.worker.js');
+const {default:notifications}=await import('../../../src/modules/notifications/notification.repository.js');
+const {default:groups}=await import('../../../src/modules/groups/groups.repository.js');
+const {notificationDeliveryAllowed}=await import('../../../src/modules/notifications/notification-delivery-access.js');
 const migration=name=>readFileSync(new URL(`../../../src/database/migrations/${name}`,import.meta.url),"utf8");
 const create=async(joinType="OPEN")=>(await communities.create(owner,{name:"Community",iconAssetId:iconId,joinType})).community;
 const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id]).then(r=>r.rows[0]);
@@ -54,10 +59,24 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     for(const name of ["076_chat_message_lifecycle.sql","077_chat_inbox_notifications.sql","078_chat_event_replay.sql","079_chat_conversation_event_sequence.sql","086_community_management.sql","091_community_invitations.sql","092_community_message_length.sql"])await pool.query(migration(name));
     await pool.query('ALTER TABLE media.assets ADD COLUMN storage_provider text, ADD COLUMN storage_key text; ALTER TABLE auth.sessions ADD COLUMN user_id uuid, ADD COLUMN expires_at timestamp');
     for(const name of ['093_notification_foundation.sql','094_notification_push_delivery.sql'])await pool.query(migration(name));
+    await pool.query('CREATE SCHEMA explore; CREATE TABLE explore.posts(id uuid PRIMARY KEY)');
+    await pool.query(migration('110_notification_lifecycle.sql'));await pool.query(migration('110_notification_lifecycle.sql'));
+    await pool.query(`ALTER TABLE groups.groups ADD COLUMN itinerary_id uuid;
+      ALTER TABLE groups.group_members ADD COLUMN role text DEFAULT 'MEMBER', ADD COLUMN added_by uuid,
+        ADD COLUMN joined_at timestamp DEFAULT now(), ADD COLUMN removed_at timestamp, ADD COLUMN removed_by uuid,
+        ADD COLUMN updated_at timestamp DEFAULT now(), ADD UNIQUE(group_id,user_id);
+      CREATE UNIQUE INDEX test_group_conversation_unique ON chat.conversations(group_id);
+      CREATE TABLE groups.group_invitations(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),group_id uuid,
+        invited_by uuid,invited_user_id uuid,status text DEFAULT 'PENDING',expires_at timestamp DEFAULT now()+INTERVAL '1 day',
+        responded_at timestamp,updated_at timestamp DEFAULT now());
+      CREATE SCHEMA itinerary; CREATE TABLE itinerary.itineraries(id uuid PRIMARY KEY,deleted_at timestamp);
+      CREATE SCHEMA trip; CREATE TABLE trip.trips(id uuid PRIMARY KEY,itinerary_id uuid);
+      CREATE TABLE trip.trip_participants(trip_id uuid,user_id uuid,added_by uuid,status text DEFAULT 'ACTIVE',
+        removed_at timestamp,joined_at timestamp,updated_at timestamp,PRIMARY KEY(trip_id,user_id));`);
   },30000);
   afterAll(async()=>{await pool?.end();if(directory){try{execFileSync("pg_ctl",["-D",`${directory}/data`,"-m","fast","-w","stop"],{stdio:"pipe"});}finally{rmSync(directory,{recursive:true,force:true});}}});
   beforeEach(async()=>{
-    failEvents=false;failNotifications=false;delete process.env.NOTIFICATION_PUSH_ENABLED;
+    failEvents=false;failNotifications=false;delete process.env.NOTIFICATION_PUSH_ENABLED;delete process.env.CHAT_PUSH_ENABLED;
     await pool.query("TRUNCATE community.communities,chat.conversations,auth.users,media.assets CASCADE");
     [owner,member,other]=[randomUUID(),randomUUID(),randomUUID()];
     for(const id of [owner,member,other]){
@@ -172,7 +191,7 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     expect(listed).toHaveLength(1);
     expect(listed[0]).toMatchObject({type:'COMMUNITY_INVITATION_RECEIVED',category:'GROUPS',actorId:owner,
       actor:{userId:owner,username:owner},target:{type:'COMMUNITY',id:c.id},
-      deepLink:`https://artictern.com/community/${c.id}`,navigation:{screen:'COMMUNITY_INVITATIONS',params:{communityId:c.id,invitationId:first.invitation.id}}});
+      deepLink:`https://artictern.com/community/${c.id}/invitations/${first.invitation.id}`,navigation:{screen:'COMMUNITY_INVITATIONS',params:{communityId:c.id,invitationId:first.invitation.id}}});
     expect((await notifications.unread(member)).unreadCount).toBe(1);
     expect((await notifications.list(owner,{limit:20})).notifications).toHaveLength(0);
     expect((await pool.query('SELECT * FROM notification.event_outbox')).rows).toHaveLength(1);
@@ -756,5 +775,143 @@ const state=id=>pool.query("SELECT * FROM community.communities WHERE id=$1",[id
     const {rows:[conv]}=await pool.query("INSERT INTO chat.conversations(conversation_type,group_id,request_status) VALUES('group',$1,'ACCEPTED') RETURNING id",[g.id]);
     expect(await chat.access(pool,conv.id,member)).toMatchObject({can_send:true});
     expect((await pool.query("SELECT * FROM chat.accessible_conversations($1)",[member])).rows).toHaveLength(2);
+  });
+  test('community invitation acceptance notifies inviter once with joined copy and community target',async()=>{
+    const c=await create(),{invitation}=await communities.invite(owner,c.id,member);
+    await communities.respondInvitation(member,c.id,invitation.id,'ACCEPTED');
+    await communities.respondInvitation(member,c.id,invitation.id,'ACCEPTED');
+    const list=(await notifications.list(owner,{limit:20})).notifications;
+    expect(list).toHaveLength(1);expect(list[0]).toMatchObject({type:'COMMUNITY_MEMBER_JOINED',
+      title:'Joined successfully',target:{type:'COMMUNITY',id:c.id},navigation:{screen:'COMMUNITY',params:{communityId:c.id}}});
+    expect(list[0].body).not.toContain('message');
+  });
+  test('private join request notifies active admins once, links to request review, and notification failure rolls back',async()=>{
+    const c=await create('APPROVAL');
+    failNotifications=true;await expect(communities.join(member,c.id)).rejects.toThrow('notification outbox unavailable');
+    expect((await pool.query("SELECT * FROM community.community_member_request WHERE request_type='JOIN'")).rows).toHaveLength(0);
+    failNotifications=false;
+    const first=await communities.join(member,c.id);await communities.join(member,c.id);
+    const list=(await notifications.list(owner,{limit:20})).notifications;
+    expect(list).toHaveLength(1);expect(list[0]).toMatchObject({type:'COMMUNITY_JOIN_REQUEST_RECEIVED',
+      target:{type:'COMMUNITY',id:c.id},navigation:{screen:'COMMUNITY_JOIN_REQUESTS',params:{communityId:c.id,requestId:first.requestId}}});
+  });
+  async function notificationChat(type='community'){
+    let conversationId;
+    if(type==='community'){const c=await create();await communities.join(member,c.id);conversationId=c.conversationId;}
+    else if(type==='direct'){
+      const {rows:[c]}=await pool.query("INSERT INTO chat.conversations(conversation_type,request_status) VALUES('direct','ACCEPTED') RETURNING id");
+      await pool.query('INSERT INTO chat.conversation_participants VALUES($1,$2,NULL),($1,$3,NULL)',[c.id,owner,member]);conversationId=c.id;
+    }else{
+      const {rows:[g]}=await pool.query("INSERT INTO groups.groups(owner_id,status) VALUES($1,'ACTIVE') RETURNING id",[owner]);
+      await pool.query("INSERT INTO groups.group_members(group_id,user_id,status) VALUES($1,$2,'ACTIVE')",[g.id,member]);
+      await pool.query("INSERT INTO groups.group_members(group_id,user_id,status) VALUES($1,$2,'ACTIVE')",[g.id,owner]);
+      const {rows:[c]}=await pool.query("INSERT INTO chat.conversations(conversation_type,group_id,request_status) VALUES('group',$1,'ACCEPTED') RETURNING id",[g.id]);conversationId=c.id;
+    }
+    const sessionId=(await pool.query("INSERT INTO auth.sessions(user_id,expires_at) VALUES($1,CURRENT_TIMESTAMP+INTERVAL '1 day') RETURNING id",[member])).rows[0].id;
+    const sent=await messages.send(owner,conversationId,{clientMessageId:randomUUID(),text:'Private message contents'});
+    const event=(await pool.query("SELECT * FROM chat.event_outbox WHERE message_id=$1 AND event_type='message.created'",[sent.message.id])).rows[0];
+    return {conversationId,sessionId,event};
+  }
+  test.each(['direct','group','community'])('%s messages create one inbox notification with chat navigation; SYSTEM events do not',async type=>{
+    const {conversationId,event}=await notificationChat(type);
+    await db.transaction(c=>createChatInboxNotifications(c,event,[member,owner]));
+    await db.transaction(c=>createChatInboxNotifications(c,event,[member,owner]));
+    const list=(await notifications.list(member,{limit:20})).notifications;
+    expect(list).toHaveLength(1);expect(list[0]).toMatchObject({type:type==='direct'?'DIRECT_MESSAGE_RECEIVED':'GROUP_MESSAGE_RECEIVED',
+      navigation:{screen:'CHAT',deepLink:`https://artictern.com/chat/${conversationId}`,params:{conversationId}}});
+    expect(list[0].body).not.toContain('Private message contents');
+    await pool.query("UPDATE chat.chat_messages SET message_type='SYSTEM' WHERE id=$1",[event.message_id]);
+    await pool.query('DELETE FROM notification.notifications');
+    await db.transaction(c=>createChatInboxNotifications(c,event,[member]));
+    expect((await notifications.list(member,{limit:20})).notifications).toHaveLength(0);
+  });
+  test('active conversation suppresses alerts, expires automatically and cannot be set by outsider or another session owner',async()=>{
+    const {conversationId,sessionId,event}=await notificationChat();
+    await expect(setNotificationPresence(other,sessionId,conversationId,true)).rejects.toMatchObject({statusCode:404});
+    await expect(setNotificationPresence(owner,sessionId,conversationId,true)).rejects.toMatchObject({statusCode:404});
+    expect(await setNotificationPresence(member,sessionId,conversationId,true)).toMatchObject({expiresInSeconds:45});
+    await db.transaction(c=>createChatInboxNotifications(c,event,[member]));
+    expect((await notifications.list(member,{limit:20})).notifications).toHaveLength(0);
+    await pool.query("UPDATE chat.notification_presence SET expires_at=clock_timestamp()-INTERVAL '1 second'");
+    await db.transaction(c=>createChatInboxNotifications(c,event,[member]));
+    expect((await notifications.list(member,{limit:20})).notifications).toHaveLength(1);
+    await setNotificationPresence(member,sessionId,conversationId,false);
+    expect((await pool.query('SELECT * FROM chat.notification_presence')).rows).toHaveLength(0);
+  });
+  test.each(['muted','archived','read','read-cursor','hidden','blocked','inactive'])('chat inbox suppresses %s recipient without affecting saved message',async state=>{
+    const {conversationId,event}=await notificationChat('direct');
+    if(state==='muted'||state==='archived')await pool.query(`INSERT INTO chat.conversation_settings(conversation_id,user_id,${state==='muted'?'is_muted':'is_archived'}) VALUES($1,$2,true)`,[conversationId,member]);
+    if(state==='read')await pool.query('INSERT INTO chat.message_receipts(message_id,user_id,read_at) VALUES($1,$2,clock_timestamp())',[event.message_id,member]);
+    if(state==='read-cursor')await inbox.read(member,conversationId,event.message_id);
+    if(state==='hidden')await pool.query('INSERT INTO chat.hidden_messages(message_id,user_id) VALUES($1,$2)',[event.message_id,member]);
+    if(state==='blocked')await pool.query('INSERT INTO users.blocked_users VALUES($1,$2)',[member,owner]);
+    if(state==='inactive')await pool.query("UPDATE auth.users SET status='INACTIVE' WHERE id=$1",[member]);
+    await db.transaction(c=>createChatInboxNotifications(c,event,[member]));
+    expect((await notifications.list(member,{limit:20})).notifications).toHaveLength(0);
+    expect((await pool.query('SELECT id FROM chat.chat_messages WHERE id=$1',[event.message_id])).rows).toHaveLength(1);
+  });
+  test('CHAT settings suppress both inbox and queued chat push; no duplicate generic push',async()=>{
+    const {conversationId,sessionId,event}=await notificationChat();
+    process.env.CHAT_PUSH_ENABLED='true';
+    await pool.query("INSERT INTO chat.push_devices(id,user_id,session_id,platform,token,token_hash) VALUES($1,$2,$3,'android','test-token','test-hash')",[randomUUID(),member,sessionId]);
+    await notifications.updatePreferences(member,[{category:'CHAT',inApp:false,push:false}]);
+    await db.transaction(async c=>{await createChatInboxNotifications(c,event,[member]);await enqueueChatPush(c,event);});
+    expect((await notifications.list(member,{limit:20})).notifications).toHaveLength(0);
+    expect((await pool.query('SELECT * FROM chat.push_outbox')).rows).toHaveLength(0);
+    await notifications.updatePreferences(member,[{category:'CHAT',inApp:true,push:true}]);
+    await db.transaction(c=>enqueueChatPush(c,event));
+    expect((await pool.query('SELECT * FROM chat.push_outbox')).rows).toHaveLength(1);
+    await notifications.updatePreferences(member,[{category:'CHAT',push:false}]);
+    const send=jest.fn();await processChatPush(send);expect(send).not.toHaveBeenCalled();
+    expect((await pool.query('SELECT failure_code FROM chat.push_outbox')).rows[0].failure_code).toBe('SUPPRESSED');
+    expect((await pool.query('SELECT * FROM notification.push_outbox')).rows).toHaveLength(0);
+    expect(conversationId).toBeDefined();
+  });
+  test('SYSTEM messages never enqueue chat pushes, and focused conversation suppresses a pending job',async()=>{
+    const {conversationId,sessionId,event}=await notificationChat();process.env.CHAT_PUSH_ENABLED='true';
+    await pool.query("INSERT INTO chat.push_devices(id,user_id,session_id,platform,token,token_hash) VALUES($1,$2,$3,'android','test-token','test-hash')",[randomUUID(),member,sessionId]);
+    await pool.query("UPDATE chat.chat_messages SET message_type='SYSTEM' WHERE id=$1",[event.message_id]);
+    await db.transaction(c=>enqueueChatPush(c,event));expect((await pool.query('SELECT * FROM chat.push_outbox')).rows).toHaveLength(0);
+    await pool.query("UPDATE chat.chat_messages SET message_type='TEXT' WHERE id=$1",[event.message_id]);
+    await db.transaction(c=>enqueueChatPush(c,event));
+    await setNotificationPresence(member,sessionId,conversationId,true);
+    const send=jest.fn();await processChatPush(send);expect(send).not.toHaveBeenCalled();
+    expect((await pool.query('SELECT failure_code FROM chat.push_outbox')).rows[0].failure_code).toBe('SUPPRESSED');
+  });
+  test('group acceptance notifies inviter once, preserves SYSTEM timeline and rolls back on journal failure',async()=>{
+    const {rows:[g]}=await pool.query("INSERT INTO groups.groups(owner_id,status) VALUES($1,'ACTIVE') RETURNING id",[owner]);
+    await pool.query("INSERT INTO groups.group_members(group_id,user_id,status,role) VALUES($1,$2,'ACTIVE','ADMIN')",[g.id,owner]);
+    await connect(owner,member);
+    const {rows:[invitation]}=await pool.query('INSERT INTO groups.group_invitations(group_id,invited_by,invited_user_id) VALUES($1,$2,$3) RETURNING id',[g.id,owner,member]);
+    expect(await groups.respondToInvitation({invitationId:invitation.id,userId:other,status:'ACCEPTED'})).toBeNull();
+    failNotifications=true;
+    await expect(groups.respondToInvitation({invitationId:invitation.id,userId:member,status:'ACCEPTED'})).rejects.toThrow('notification outbox unavailable');
+    expect((await pool.query('SELECT status FROM groups.group_invitations WHERE id=$1',[invitation.id])).rows[0].status).toBe('PENDING');
+    failNotifications=false;
+    await groups.respondToInvitation({invitationId:invitation.id,userId:member,status:'ACCEPTED'});
+    expect((await groups.respondToInvitation({invitationId:invitation.id,userId:member,status:'ACCEPTED'})).updated).toBe(false);
+    const list=(await notifications.list(owner,{limit:20})).notifications;
+    expect(list).toHaveLength(1);expect(list[0]).toMatchObject({type:'GROUP_MEMBER_JOINED',title:'Joined successfully',
+      navigation:{screen:'GROUP',params:{groupId:g.id}}});
+    expect((await pool.query("SELECT * FROM chat.chat_messages m JOIN chat.conversations c ON c.id=m.conversation_id WHERE c.group_id=$1 AND m.message_type='SYSTEM'",[g.id])).rows).toHaveLength(1);
+  });
+  test('join requests create owner push jobs and resolved requests lose delayed dispatch eligibility',async()=>{
+    const c=await create('APPROVAL');process.env.NOTIFICATION_PUSH_ENABLED='true';
+    const sessionId=(await pool.query("INSERT INTO auth.sessions(user_id,expires_at) VALUES($1,CURRENT_TIMESTAMP+INTERVAL '1 day') RETURNING id",[owner])).rows[0].id;
+    await pool.query("INSERT INTO chat.push_devices(id,user_id,session_id,platform,token,token_hash) VALUES($1,$2,$3,'android','private-test-token','private-test-hash')",[randomUUID(),owner,sessionId]);
+    const request=await communities.join(member,c.id);
+    const row=(await pool.query("SELECT * FROM notification.notifications WHERE type='COMMUNITY_JOIN_REQUEST_RECEIVED'")).rows[0];
+    expect((await pool.query('SELECT * FROM notification.push_outbox WHERE notification_id=$1',[row.id])).rows).toHaveLength(1);
+    expect(await notificationDeliveryAllowed(pool,row)).toBe(true);
+    await pool.query("UPDATE community.community_member_request SET status='ACCEPTED' WHERE id=$1",[request.requestId]);
+    expect(await notificationDeliveryAllowed(pool,row)).toBe(false);
+  });
+  test('chat inbox journal failure rolls back notification and allows one retry',async()=>{
+    const {event}=await notificationChat();failNotifications=true;
+    await expect(db.transaction(c=>createChatInboxNotifications(c,event,[member]))).rejects.toThrow('notification outbox unavailable');
+    expect((await pool.query('SELECT * FROM notification.notifications')).rows).toHaveLength(0);
+    failNotifications=false;await db.transaction(c=>createChatInboxNotifications(c,event,[member]));
+    await db.transaction(c=>createChatInboxNotifications(c,event,[member]));
+    expect((await notifications.list(member,{limit:20})).notifications).toHaveLength(1);
   });
 });
