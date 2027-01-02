@@ -69,9 +69,10 @@ No existing request/response shape or count calculation is changed.
   Existing creditor/debtor validation, 24-hour Redis cooldown, payload and websocket
   event remain. Notification transaction failure releases cooldown for retry.
 
-Financial notifications link to ITINERARY with itineraryId and
-https://artictern.com/itinerary/{itineraryId}; the client may select its expense UI
-using notification.type, then refetch using the existing authorized expense APIs.
+Financial notifications link to EXPENSE_DASHBOARD with itineraryId and
+https://artictern.com/itinerary/{itineraryId}/expenses; settlement events also
+include settlementId when available. See [expense navigation](EXPENSE_NAVIGATION.md).
+The client refetches using the existing authorized expense APIs.
 No receipt/amount/title/balance is embedded. Removed participants and deleted
 itineraries cannot receive delayed financial push. Existing history remains generic
 and every follow-up API must still authorize access. Existing balances, precision,

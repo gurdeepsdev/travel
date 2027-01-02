@@ -1,3 +1,5 @@
+import { notificationTypes } from './notification.types.js';
+
 const origin = 'https://artictern.com';
 const link = (path, id) => `${origin}/${path}/${encodeURIComponent(id)}`;
 
@@ -21,6 +23,14 @@ export function notificationNavigation(row, targetUser = null, conversation = nu
     }
   } else if (type === 'ITINERARY') {
     params.itineraryId = id; screen = 'ITINERARY'; deepLink = link('itinerary', id);
+    if (notificationTypes[row.type]?.category === 'EXPENSES') {
+      screen = 'EXPENSE_DASHBOARD'; deepLink = `${link('itinerary', id)}/expenses`;
+      const settlement = /^expense:(EXPENSE_SETTLEMENT_(?:CREATED|CONFIRMED|REJECTED|CANCELLED)):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(row.event_key ?? '');
+      if (settlement && settlement[1] === row.type) {
+        params.settlementId = settlement[2];
+        deepLink += `?settlementId=${encodeURIComponent(settlement[2])}`;
+      }
+    }
   } else if (type === 'COMMUNITY') {
     params.communityId = id; screen = 'COMMUNITY'; deepLink = link('community', id);
     if (row.type === 'COMMUNITY_INVITATION_RECEIVED') {
