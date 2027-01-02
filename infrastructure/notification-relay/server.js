@@ -6,7 +6,12 @@ import {GoogleAuth} from 'google-auth-library';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fail=status=>Object.assign(new Error('Relay request failed.'),{status});
 const metadataKeys=new Set(['deepLink','navigationScreen','actorId','actorUsername','actorDisplayName','userId','username',
-  'postId','commentId','parentCommentId','conversationId','groupId','invitationId','itineraryId','communityId','expenseId','placeId','documentId','supportId']);
+  'postId','commentId','parentCommentId','conversationId','groupId','invitationId','itineraryId','settlementId','communityId','expenseId','placeId','documentId','supportId']);
+function expenseDashboardLink(link,data){
+  const match=/^https:\/\/artictern\.com\/itinerary\/([0-9a-fA-F-]{36})\/expenses(?:\?settlementId=([0-9a-fA-F-]{36}))?$/.exec(link);
+  return Boolean(match&&match[0]===link&&uuid.test(match[1])&&data.navigationScreen==='EXPENSE_DASHBOARD'
+    &&data.itineraryId===match[1]&&(!match[2]||(uuid.test(match[2])&&data.settlementId===match[2])));
+}
 function displayCopy(value,fallback){
   if(value===undefined)return fallback;
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['title','body'].includes(k)))throw fail(400);
@@ -20,7 +25,8 @@ function metadata(value) {
     if(!metadataKeys.has(key)||typeof item!=='string'||item.length>512)throw fail(400);
     if(key==='deepLink'){
       let url;try{url=new URL(item);}catch{throw fail(400);}
-      if(url.origin!=='https://artictern.com'||url.username||url.password||url.search||url.hash||!/^\/(u|post|itinerary|community|group|chat)\/[^/]+$/.test(url.pathname))throw fail(400);
+      if(url.origin!=='https://artictern.com'||url.username||url.password||url.hash
+        ||(!expenseDashboardLink(item,value)&&(url.search||!/^\/(u|post|itinerary|community|group|chat)\/[^/]+$/.test(url.pathname))))throw fail(400);
     }
     if(key.endsWith('Id')&&!uuid.test(item))throw fail(400);
   }
