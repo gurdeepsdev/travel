@@ -10617,7 +10617,7 @@ components:
         SHARED_EXPENSE_DELETED, MANUAL_SETTLE_UP_REMINDER and
         EXPENSE_SETTLEMENT_CREATED/CONFIRMED/REJECTED/CANCELLED. Actor-aware copy
         and navigation are returned without changing the notification envelope.
-        Financial events navigate to the authorized itinerary expense context.
+        Financial events navigate to EXPENSE_DASHBOARD using itineraryId and an optional settlementId.
         GROUP_MEMBER_JOINED and COMMUNITY_MEMBER_JOINED use joined-successfully copy.
         COMMUNITY_JOIN_REQUEST_RECEIVED targets COMMUNITY_JOIN_REQUESTS with communityId/requestId.
         DIRECT_MESSAGE_RECEIVED and GROUP_MESSAGE_RECEIVED are persisted in the inbox for human messages;
@@ -10655,11 +10655,11 @@ components:
           required: [deepLink, screen, params]
           properties:
             deepLink: { type: string, format: uri, nullable: true }
-            screen: { type: string, enum: [USER_PROFILE, POST, ITINERARY, COMMUNITY, GROUP, GROUP_INVITATIONS, COMMUNITY_INVITATIONS, COMMUNITY_JOIN_REQUESTS, VISIT_VERIFICATION, CHAT, NOTIFICATIONS] }
+            screen: { type: string, enum: [USER_PROFILE, POST, ITINERARY, EXPENSE_DASHBOARD, COMMUNITY, GROUP, GROUP_INVITATIONS, COMMUNITY_INVITATIONS, COMMUNITY_JOIN_REQUESTS, VISIT_VERIFICATION, CHAT, NOTIFICATIONS] }
             params:
               type: object
               additionalProperties: { type: string }
-              description: Stable resource identifiers; invitations include groupId/communityId and invitationId. Community join requests include communityId/requestId. Chat includes conversationId and optional groupId/communityId. Verification includes placeId/verificationId. Comments open their post using postId/commentId and optional parentCommentId. Never route using actorId unless the navigation screen is USER_PROFILE. Recheck access/state before actions. NOTIFICATIONS is the safe fallback.
+              description: Stable resource identifiers; EXPENSE_DASHBOARD includes itineraryId and optional settlementId, with deepLink https://artictern.com/itinerary/{itineraryId}/expenses and optional settlementId query parameter. Invitations include groupId/communityId and invitationId. Community join requests include communityId/requestId. Chat includes conversationId and optional groupId/communityId. Verification includes placeId/verificationId. Comments open their post using postId/commentId and optional parentCommentId. Never route using actorId unless the navigation screen is USER_PROFILE. Recheck access/state before actions. NOTIFICATIONS is the safe fallback.
         title: { type: string, maxLength: 120 }
         body: { type: string, maxLength: 500, description: 'Typed actor/action copy: reacted, commented or replied as appropriate. Name falls back to username then Someone; no raw comment/chat excerpts in pushes.' }
         target:

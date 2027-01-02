@@ -628,7 +628,8 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
     await expenses.softDelete({expenseId:first.expense.id,actorId:actor});await expenses.softDelete({expenseId:first.expense.id,actorId:actor});
     const list=(await repository.list(user,{limit:20})).notifications;
     expect(list.map(n=>n.type).sort()).toEqual(['SHARED_EXPENSE_ADDED','EXPENSE_SHARE_EDITED','SHARED_EXPENSE_DELETED'].sort());
-    expect(list.every(n=>n.deepLink===`https://artictern.com/itinerary/${f.itineraryId}`)).toBe(true);
+    expect(list.every(n=>n.deepLink===`https://artictern.com/itinerary/${f.itineraryId}/expenses`)).toBe(true);
+    for(const notification of list)expect(notification.navigation).toMatchObject({screen:'EXPENSE_DASHBOARD',params:{itineraryId:f.itineraryId}});
     expect(JSON.stringify(list)).not.toMatch(/Private expense|Changed private title|100\.00/);
     expect((await repository.list(other,{limit:20})).notifications).toHaveLength(0);
     const send=jest.fn();await processNotificationPush(send);expect(send).toHaveBeenCalledTimes(3);
@@ -641,11 +642,24 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
     expect((await expenses.getBalances({tripId:f.tripId})).find(r=>r.user_id===other).net_amount).toBe('-50.00');
   });
   test('settlement creation and confirmation notify only the counterparty with unchanged balance calculations',async()=>{
+    enablePush();await register();
     const f=await expenseSetup();await expenses.create({tripId:f.tripId,createdBy:actor,input:f.input,splits:f.splits});
     const settlement=await settlements.create({tripId:f.tripId,userId:user,input:{toUserId:actor,amount:25,currencyCode:'INR'}});
     expect((await repository.list(actor,{limit:20})).notifications.map(n=>n.type)).toContain('EXPENSE_SETTLEMENT_CREATED');
     await settlements.resolve({tripId:f.tripId,settlementId:settlement.id,userId:actor,status:'CONFIRMED'});
     expect((await repository.list(user,{limit:20})).notifications.map(n=>n.type)).toContain('EXPENSE_SETTLEMENT_CONFIRMED');
+    const navigation={screen:'EXPENSE_DASHBOARD',deepLink:`https://artictern.com/itinerary/${f.itineraryId}/expenses?settlementId=${settlement.id}`,params:{itineraryId:f.itineraryId,settlementId:settlement.id}};
+    for(const [recipient,type] of [[actor,'EXPENSE_SETTLEMENT_CREATED'],[user,'EXPENSE_SETTLEMENT_CONFIRMED']]){
+      expect((await repository.list(recipient,{limit:20})).notifications.find(n=>n.type===type)).toMatchObject({navigation,deepLink:navigation.deepLink});
+    }
+    const response=await api('get');expect(response.status).toBe(200);
+    const confirmed=response.body.data.notifications.find(n=>n.type==='EXPENSE_SETTLEMENT_CONFIRMED');
+    expect(confirmed).toMatchObject({navigation,deepLink:navigation.deepLink});
+    const emit=jest.fn();await processNotificationOutbox(emit);
+    expect(emit).toHaveBeenCalledWith(user,'notification.created',expect.objectContaining({notification:expect.objectContaining({type:'EXPENSE_SETTLEMENT_CONFIRMED',navigation})}));
+    const send=jest.fn();await processNotificationPush(send);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({type:'EXPENSE_SETTLEMENT_CONFIRMED',navigation}));
+    expect((await repository.read(user,confirmed.id)).notification).toMatchObject({navigation});
     expect((await expenses.getBalances({tripId:f.tripId})).find(r=>r.user_id===user).net_amount).toBe('-25.00');
     expect(await settlements.resolve({tripId:f.tripId,settlementId:settlement.id,userId:actor,status:'CONFIRMED'})).toBeNull();
   });
@@ -655,6 +669,8 @@ const api=(method,path='')=>request(app)[method](`/api/v1/notifications${path}`)
     await settlements.resolve({tripId:f.tripId,settlementId:settlement.id,userId:status==='CANCELLED'?user:actor,status});
     const recipient=status==='CANCELLED'?actor:user;
     expect((await repository.list(recipient,{limit:20})).notifications.filter(n=>n.type===`EXPENSE_SETTLEMENT_${status}`)).toHaveLength(1);
+    expect((await repository.list(recipient,{limit:20})).notifications.find(n=>n.type===`EXPENSE_SETTLEMENT_${status}`).navigation)
+      .toEqual({screen:'EXPENSE_DASHBOARD',deepLink:`https://artictern.com/itinerary/${f.itineraryId}/expenses?settlementId=${settlement.id}`,params:{itineraryId:f.itineraryId,settlementId:settlement.id}});
   });
   test('manual reminder uses durable preference-aware notifications; removed members get no delayed expense push',async()=>{
     enablePush();await register();const f=await expenseSetup();
